@@ -2,6 +2,7 @@ import asyncio
 import os
 from pathlib import Path
 import sys
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -85,6 +86,41 @@ class RuntimeSmokeTests(unittest.TestCase):
         self.assertGreaterEqual(wind_panel.left, 184)
         self.assertLessEqual(wind_panel.right, 640 // 2 - 53)
         self.assertLess(wind_panel.top, 47)
+
+    def test_repeated_ui_and_weather_reuse_cached_surfaces(self):
+        import random
+
+        from ui import render_text
+
+        first = render_text(self.game.font, "CACHE", (255, 255, 255))
+        second = render_text(self.game.font, "CACHE", (255, 255, 255))
+        self.assertIs(first, second)
+
+        city = self.game.city
+        city.set_atmosphere("snow", random.Random(31))
+        city.draw_building_life(self.game.vsurf, 2.0)
+        city.draw_weather_foreground(self.game.vsurf, 2.0, 2)
+        life_stamp = city._building_life_stamp
+        weather_stamp = city._weather_stamp
+        life_layer = city._building_life_layer
+        weather_layer = city._weather_layer
+
+        city.draw_building_life(self.game.vsurf, 2.0)
+        city.draw_weather_foreground(self.game.vsurf, 2.0, 2)
+        self.assertEqual(life_stamp, city._building_life_stamp)
+        self.assertEqual(weather_stamp, city._weather_stamp)
+        self.assertIs(life_layer, city._building_life_layer)
+        self.assertIs(weather_layer, city._weather_layer)
+
+    def test_web_display_avoids_python_resize(self):
+        original = self.game.screen
+        with mock.patch("main.WEB_RUNTIME", True):
+            self.game.sync_browser_display()
+            self.game.resize_display(
+                SimpleNamespace(size=(844, 390)),
+            )
+        self.assertIs(original, self.game.screen)
+        self.assertEqual((640, 400), self.game.screen.get_size())
 
     def test_all_random_atmospheres_render_and_control_wind(self):
         import random

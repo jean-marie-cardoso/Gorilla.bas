@@ -1,4 +1,30 @@
 # config.py — direction visuelle "QBASIC Deluxe"
+import platform
+
+
+def _browser_flags():
+    """Détecte Pygbag et les appareils tactiles sans gêner le jeu natif."""
+    try:
+        window = platform.window
+        navigator = window.navigator
+        user_agent = str(getattr(navigator, "userAgent", "")).lower()
+        touch_points = int(float(getattr(navigator, "maxTouchPoints", 0)))
+    except (AttributeError, TypeError, ValueError):
+        return False, False
+    mobile_tokens = ("android", "iphone", "ipad", "ipod", "mobile")
+    return True, touch_points > 0 or any(token in user_agent for token in mobile_tokens)
+
+
+WEB_RUNTIME, MOBILE_WEB = _browser_flags()
+
+
+def browser_page_hidden():
+    try:
+        return str(platform.window.document.visibilityState).lower() == "hidden"
+    except (AttributeError, TypeError, ValueError):
+        return False
+
+
 # Résolution logique. Sur le web, la largeur suit le téléphone : le monde
 # s'élargit vraiment, sans étirer les gorilles ni le texte.
 def _browser_virtual_width():
@@ -16,7 +42,11 @@ def _browser_virtual_width():
 
 VIRTUAL_H = 400
 VIRTUAL_W = _browser_virtual_width()
-FPS = 60
+FPS = 30 if MOBILE_WEB else 60
+AMBIENT_FPS = 12 if MOBILE_WEB else 30
+WEATHER_FPS = 20 if MOBILE_WEB else 30
+WEATHER_PARTICLE_SCALE = 0.62 if MOBILE_WEB else 1.0
+BACKGROUND_FPS = 2
 
 # Gameplay / physics
 DEFAULT_GRAVITY = 220.0       # px/s^2 (vertical acceleration)

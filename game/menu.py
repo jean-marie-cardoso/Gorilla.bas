@@ -21,6 +21,7 @@ MENU_QUIT = "quit"
 MIN_WIN_SCORE = 1
 MAX_WIN_SCORE = 9
 BASE_CONTENT_W = 640
+_MENU_PANEL_CACHE = {}
 
 MODE_OPTIONS = (
     (MODE_SOLO_AI, "SOLO IA", "Affronte l'ordinateur"),
@@ -92,9 +93,15 @@ def _draw_center(surface, font, text, rect, color):
 
 
 def _draw_panel(surface, rect, color=(5, 18, 39, 225), border=(61, 96, 145)):
-    layer = pygame.Surface(rect.size, pygame.SRCALPHA)
-    pygame.draw.rect(layer, color, layer.get_rect(), border_radius=12)
-    pygame.draw.rect(layer, border, layer.get_rect(), width=1, border_radius=12)
+    key = (rect.size, tuple(color), tuple(border))
+    layer = _MENU_PANEL_CACHE.get(key)
+    if layer is None:
+        layer = pygame.Surface(rect.size, pygame.SRCALPHA)
+        pygame.draw.rect(layer, color, layer.get_rect(), border_radius=12)
+        pygame.draw.rect(layer, border, layer.get_rect(), width=1, border_radius=12)
+        if len(_MENU_PANEL_CACHE) >= 24:
+            _MENU_PANEL_CACHE.clear()
+        _MENU_PANEL_CACHE[key] = layer
     surface.blit(layer, rect)
 
 
@@ -164,8 +171,11 @@ def draw_menu_background(game):
 
     if background:
         surface.blit(background, (0, 0))
-        shade = pygame.Surface((VIRTUAL_W, VIRTUAL_H), pygame.SRCALPHA)
-        shade.fill((2, 11, 28, 46))
+        shade = getattr(game, "_menu_shade", None)
+        if shade is None or shade.get_size() != (VIRTUAL_W, VIRTUAL_H):
+            shade = pygame.Surface((VIRTUAL_W, VIRTUAL_H), pygame.SRCALPHA)
+            shade.fill((2, 11, 28, 46))
+            game._menu_shade = shade
         surface.blit(shade, (0, 0))
         return
 

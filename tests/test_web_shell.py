@@ -19,8 +19,10 @@ class WebShellTests(unittest.TestCase):
                 self.assertEqual(1, content.count('name="viewport"'))
                 self.assertIn('rel="manifest"', content)
                 self.assertIn('rel="apple-touch-icon"', content)
-                self.assertIn("mobile-shell.css?v=33", content)
-                self.assertIn("mobile-shell.js?v=33", content)
+                self.assertIn("mobile-shell.css?v=34", content)
+                self.assertIn("mobile-shell.js?v=34", content)
+                self.assertIn('data-os="snd,gui"', content)
+                self.assertNotIn('data-os="vtx,snd,gui"', content)
                 self.assertNotIn(" async defer>", content)
                 self.assertIn('"stableSince", 0', content)
 
@@ -49,6 +51,13 @@ class WebShellTests(unittest.TestCase):
         self.assertIn("window.Module?.setCanvasSize", script)
         self.assertIn("serviceWorker.register", script)
         self.assertIn("Sur l’écran d’accueil", script)
+
+        worker = (PROJECT_ROOT / "sw.js").read_text(encoding="utf-8")
+        self.assertIn("gorillas-pygbag-0.9.3-cp312", worker)
+        self.assertIn("pygame-web.github.io", worker)
+        self.assertIn("RUNTIME_CACHE_NAME", worker)
+        self.assertIn("isVersionedAppAsset", worker)
+        self.assertIn("gorilla.version.web.tar.gz?v=qbasic-deluxe-34", worker)
 
         stylesheet = (PROJECT_ROOT / "mobile-shell.css").read_text(encoding="utf-8")
         self.assertIn("safe-area-inset-left", stylesheet)

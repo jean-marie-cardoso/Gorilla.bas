@@ -355,9 +355,9 @@
         || window.location.hostname === "localhost"
         || window.location.hostname === "127.0.0.1"
     )) {
-        window.addEventListener("load", () => {
-            navigator.serviceWorker.register("./sw.js").catch(() => {});
-        }, { once: true });
+        // Lancer l'installation avant Pygbag permet au cache de prendre en
+        // charge une partie du moteur dès le premier démarrage.
+        navigator.serviceWorker.register("./sw.js").catch(() => {});
     }
 
     window.GorillaMobileShell = {

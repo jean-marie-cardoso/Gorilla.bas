@@ -5,6 +5,7 @@ import random
 import pygame
 
 from config import (
+    AMBIENT_FPS,
     BANANA_YELLOW,
     CORAL,
     CREAM,
@@ -20,6 +21,8 @@ from config import (
     SUN_ORANGE,
     VIRTUAL_H,
     VIRTUAL_W,
+    WEATHER_FPS,
+    WEATHER_PARTICLE_SCALE,
     WIND_MAX,
 )
 from ui import clip_text, draw_panel, draw_toast, render_text
@@ -38,14 +41,20 @@ BUILDING_COLORS = [
     (99, 48, 97),
 ]
 
+_MOON_GLOW = None
+_TRAIL_LAYER = None
+_EXPLOSION_LAYER = None
+
 
 def _draw_moon(surface, center, expression="smile"):
     """Lune pleine pixelisée, avec un visage doux."""
+    global _MOON_GLOW
     center_x, center_y = center
-    glow = pygame.Surface((76, 76), pygame.SRCALPHA)
-    pygame.draw.circle(glow, (190, 211, 225, 18), (38, 38), 37)
-    pygame.draw.circle(glow, (210, 224, 230, 28), (38, 38), 31)
-    surface.blit(glow, (center_x - 38, center_y - 38))
+    if _MOON_GLOW is None:
+        _MOON_GLOW = pygame.Surface((76, 76), pygame.SRCALPHA)
+        pygame.draw.circle(_MOON_GLOW, (190, 211, 225, 18), (38, 38), 37)
+        pygame.draw.circle(_MOON_GLOW, (210, 224, 230, 28), (38, 38), 31)
+    surface.blit(_MOON_GLOW, (center_x - 38, center_y - 38))
 
     pygame.draw.circle(surface, (42, 52, 78), center, 27)
     pygame.draw.circle(surface, (232, 235, 210), center, 24)
@@ -364,6 +373,19 @@ class City:
         self.atmosphere = ATMOSPHERES[self.atmosphere_name]
         self._sky = _make_sky(self.atmosphere["sky"])
         self._far_layer = pygame.Surface((VIRTUAL_W, VIRTUAL_H), pygame.SRCALPHA)
+        self._building_life_layer = pygame.Surface(
+            (VIRTUAL_W, VIRTUAL_H),
+            pygame.SRCALPHA,
+        )
+        self._haze_layer = pygame.Surface((VIRTUAL_W, VIRTUAL_H), pygame.SRCALPHA)
+        self._weather_layer = pygame.Surface((VIRTUAL_W, VIRTUAL_H), pygame.SRCALPHA)
+        self._damage_layer = pygame.Surface((VIRTUAL_W, VIRTUAL_H), pygame.SRCALPHA)
+        self._flash_layer = pygame.Surface((VIRTUAL_W, VIRTUAL_H), pygame.SRCALPHA)
+        self._building_life_stamp = None
+        self._building_life_revision = -1
+        self._haze_stamp = None
+        self._weather_stamp = None
+        self._weather_revision = -1
         self._styles = []
         self._stars = []
         self._clouds = []
@@ -410,6 +432,9 @@ class City:
             name = "sunset"
         self.atmosphere_name = name
         self.atmosphere = ATMOSPHERES[name]
+        self._building_life_stamp = None
+        self._haze_stamp = None
+        self._weather_stamp = None
         self._sky = _make_sky(self.atmosphere["sky"])
 
         self._stars = [
@@ -441,12 +466,13 @@ class City:
             )
 
         weather = self.atmosphere["weather"]
-        count = {
+        base_count = {
             "rain": 72,
             "snow": 66,
             "storm": 100,
             "sun_haze": 18,
         }.get(weather, 0)
+        count = max(1, round(base_count * WEATHER_PARTICLE_SCALE)) if base_count else 0
         self._weather_particles = [
             {
                 "x": rng.uniform(0, VIRTUAL_W),
@@ -707,6 +733,14 @@ class City:
 
     def draw_building_life(self, surface, scene_time):
         """Fenêtres lentes et silhouettes, sans modifier les collisions."""
+        stamp = int(max(0.0, float(scene_time)) * AMBIENT_FPS)
+        if (
+            stamp == self._building_life_stamp
+            and self._building_life_revision == self._damage_revision
+        ):
+            surface.blit(self._building_life_layer, (0, 0))
+            return
+
         theme = BUILDING_THEMES.get(
             self.atmosphere_name,
             BUILDING_THEMES["sunset"],
@@ -722,6 +756,8 @@ class City:
                 window["intact"] = self._window_is_intact(rect)
             self._life_checked_revision = self._damage_revision
 
+        target = self._building_life_layer
+        target.fill((0, 0, 0, 0))
         for window in self._living_windows:
             source_rect = window["rect"]
             rect = (
@@ -732,7 +768,7 @@ class City:
             if not window["intact"]:
                 continue
 
-            pygame.draw.rect(surface, theme["window_dark"], rect)
+            pygame.draw.rect(target, theme["window_dark"], rect)
             if not self._living_window_is_on(window, scene_time):
                 continue
 
@@ -742,13 +778,13 @@ class City:
                 else theme["window_lit"]
             )
             pygame.draw.rect(
-                surface,
+                target,
                 light,
                 (rect.x + 1, rect.y + 1, rect.width - 2, 5),
             )
             glint = _lerp_color(light, (255, 255, 238), 0.48)
             pygame.draw.rect(
-                surface,
+                target,
                 glint,
                 (rect.x + 1, rect.y + 1, rect.width - 2, 1),
             )
@@ -770,12 +806,12 @@ class City:
                     0.55,
                 )
                 pygame.draw.rect(
-                    surface,
+                    target,
                     person_color,
                     (person_x, rect.y + 2, 1, 1),
                 )
                 pygame.draw.rect(
-                    surface,
+                    target,
                     person_color,
                     (
                         min(rect.right - 2, person_x),
@@ -789,10 +825,13 @@ class City:
             bright = int(scene_time * 1.8 + beacon["phase"]) % 4 == 0
             color = (255, 92, 92) if bright else (96, 41, 61)
             pygame.draw.rect(
-                surface,
+                target,
                 color,
                 (beacon["x"] - 1, beacon["y"], 4, 3),
             )
+        self._building_life_stamp = stamp
+        self._building_life_revision = self._damage_revision
+        surface.blit(target, (0, 0))
 
     def _building_index_at(self, center):
         cx, cy = int(center[0]), int(center[1])
@@ -1239,7 +1278,8 @@ class City:
         if not self._smoke_plumes and not self._debris_particles:
             return
         alive = []
-        layer = pygame.Surface((VIRTUAL_W, VIRTUAL_H), pygame.SRCALPHA)
+        layer = self._damage_layer
+        layer.fill((0, 0, 0, 0))
         for plume in self._smoke_plumes:
             age = scene_time - plume["start"]
             if age < 0 or age >= plume["duration"]:
@@ -1332,9 +1372,8 @@ class City:
     def draw_lightning_glow(self, surface, scene_time):
         if not self.storm_flash_active(scene_time):
             return
-        flash = pygame.Surface((VIRTUAL_W, VIRTUAL_H), pygame.SRCALPHA)
-        flash.fill((186, 199, 255, 46))
-        surface.blit(flash, (0, 0))
+        self._flash_layer.fill((186, 199, 255, 46))
+        surface.blit(self._flash_layer, (0, 0))
 
     def _build_far_layer(self, rng):
         self._far_layer.fill((0, 0, 0, 0))
@@ -1734,32 +1773,34 @@ class City:
     def _draw_background_weather(self, surface, scene_time, wind_value):
         weather = self.atmosphere["weather"]
         if weather == "sun_haze":
-            haze = pygame.Surface((VIRTUAL_W, VIRTUAL_H), pygame.SRCALPHA)
-            for particle in self._weather_particles:
-                x = int(
-                    (
-                        particle["x"]
-                        + scene_time * (2.0 + wind_value * 0.25)
+            stamp = int(max(0.0, float(scene_time)) * AMBIENT_FPS)
+            if stamp != self._haze_stamp:
+                self._haze_layer.fill((0, 0, 0, 0))
+                for particle in self._weather_particles:
+                    x = int(
+                        (
+                            particle["x"]
+                            + scene_time * (2.0 + wind_value * 0.25)
+                        )
+                        % VIRTUAL_W
                     )
-                    % VIRTUAL_W
-                )
-                y = int(particle["y"] % 250)
-                alpha = 22 + particle["size"] * 8
-                pygame.draw.circle(
-                    haze,
-                    (255, 224, 152, alpha),
-                    (x, y),
-                    particle["size"] + 2,
-                )
-            surface.blit(haze, (0, 0))
+                    y = int(particle["y"] % 250)
+                    alpha = 22 + particle["size"] * 8
+                    pygame.draw.circle(
+                        self._haze_layer,
+                        (255, 224, 152, alpha),
+                        (x, y),
+                        particle["size"] + 2,
+                    )
+                self._haze_stamp = stamp
+            surface.blit(self._haze_layer, (0, 0))
 
         if weather == "storm":
             # Éclair court et déterministe, environ toutes les huit secondes.
             flash_phase = scene_time % 8.0
             if 0.10 < flash_phase < 0.20 or 0.28 < flash_phase < 0.34:
-                flash = pygame.Surface((VIRTUAL_W, VIRTUAL_H), pygame.SRCALPHA)
-                flash.fill((181, 194, 255, 76))
-                surface.blit(flash, (0, 0))
+                self._flash_layer.fill((181, 194, 255, 76))
+                surface.blit(self._flash_layer, (0, 0))
                 bolt_x = int(VIRTUAL_W * 0.70)
                 points = [
                     (bolt_x, 28),
@@ -1775,7 +1816,16 @@ class City:
         if weather not in ("rain", "snow", "storm"):
             return
 
-        layer = pygame.Surface((VIRTUAL_W, VIRTUAL_H), pygame.SRCALPHA)
+        stamp = int(max(0.0, float(scene_time)) * WEATHER_FPS)
+        if (
+            stamp == self._weather_stamp
+            and self._weather_revision == self._damage_revision
+        ):
+            surface.blit(self._weather_layer, (0, 0))
+            return
+
+        layer = self._weather_layer
+        layer.fill((0, 0, 0, 0))
         wind_value = max(-WIND_MAX, min(WIND_MAX, float(wind_value)))
         for particle in self._weather_particles:
             speed = particle["speed"]
@@ -1823,6 +1873,8 @@ class City:
                     if solid:
                         pygame.draw.rect(layer, (229, 240, 250, 235), (x, y, 3, 2))
 
+        self._weather_stamp = stamp
+        self._weather_revision = self._damage_revision
         surface.blit(layer, (0, 0))
 
     def rebuild_mask(self):
@@ -2066,10 +2118,14 @@ def explode_in_city(city: City, center, scene_time=None, strong=False):
 
 def draw_explosion_frame(vsurf, center, progress, max_radius=42, accent=None):
     """Dessine une frame d'explosion. progress va de 0.0 a 1.0."""
+    global _EXPLOSION_LAYER
     progress = max(0.0, min(1.0, float(progress)))
     cx, cy = int(center[0]), int(center[1])
     accent = accent or SUN_ORANGE
-    layer = pygame.Surface(vsurf.get_size(), pygame.SRCALPHA)
+    if _EXPLOSION_LAYER is None or _EXPLOSION_LAYER.get_size() != vsurf.get_size():
+        _EXPLOSION_LAYER = pygame.Surface(vsurf.get_size(), pygame.SRCALPHA)
+    layer = _EXPLOSION_LAYER
+    layer.fill((0, 0, 0, 0))
 
     # Onde de choc.
     wave_radius = max(2, int(4 + max_radius * progress))
@@ -2251,10 +2307,14 @@ def _update_internal_trail(city, active, position):
 
 
 def _draw_banana_trail(surface, trail):
+    global _TRAIL_LAYER
     if not trail:
         return
     points = list(trail)[-18:]
-    layer = pygame.Surface(surface.get_size(), pygame.SRCALPHA)
+    if _TRAIL_LAYER is None or _TRAIL_LAYER.get_size() != surface.get_size():
+        _TRAIL_LAYER = pygame.Surface(surface.get_size(), pygame.SRCALPHA)
+    layer = _TRAIL_LAYER
+    layer.fill((0, 0, 0, 0))
     total = max(1, len(points) - 1)
     for index, point in enumerate(points):
         try:

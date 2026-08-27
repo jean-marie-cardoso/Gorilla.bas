@@ -37,6 +37,17 @@ from sprites import Sprites
 WINNING_REPLAY_DURATION = 2.8
 
 
+class PowerSavingClock:
+    """Horloge normale en jeu, presque arrêtée quand la page est cachée."""
+
+    def __init__(self):
+        self._clock = pygame.time.Clock()
+
+    def tick(self, fps=0):
+        target = BACKGROUND_FPS if WEB_RUNTIME and browser_page_hidden() else fps
+        return self._clock.tick(target)
+
+
 class Player:
     def __init__(self, name, color):
         self.name = name
@@ -62,7 +73,7 @@ class Game:
             (VIRTUAL_W, VIRTUAL_H),
             pygame.RESIZABLE,
         )
-        self.clock = pygame.time.Clock()
+        self.clock = PowerSavingClock()
         self.fullscreen = False
         self._render_rect = pygame.Rect(0, 0, VIRTUAL_W, VIRTUAL_H)
 
@@ -151,6 +162,10 @@ class Game:
             return None
 
     def sync_browser_display(self):
+        # Pygbag et le navigateur ajustent déjà le canevas. Python garde sa
+        # surface de jeu : aucun lissage plein écran à chaque image.
+        if WEB_RUNTIME:
+            return
         size = self.browser_viewport_size()
         if size and self.screen.get_size() != size:
             try:
@@ -159,7 +174,10 @@ class Game:
                 pass
 
     def resize_display(self, event):
-        """Aligne la surface Pygame sur la nouvelle taille du canevas."""
+        """Aligne la surface native; le navigateur gère seul le canevas web."""
+        if WEB_RUNTIME:
+            self._render_rect = pygame.Rect(0, 0, VIRTUAL_W, VIRTUAL_H)
+            return
         size = self.browser_viewport_size()
         if not size or min(size) < 2:
             size = getattr(event, "size", None)

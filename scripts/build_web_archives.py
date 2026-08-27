@@ -29,7 +29,6 @@ BUNDLE_FILES = (
     "sprites.py",
     "ui.py",
     "utils.py",
-    "assets/banana.png",
     "assets/banana_v2.png",
     "assets/gorilla_p1_idle_v3.png",
     "assets/gorilla_p1_sad_v1.png",

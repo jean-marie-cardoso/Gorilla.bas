@@ -1,12 +1,37 @@
 # ui.py — briques UI simples, sombres et alignees sur les pixels
+from collections import OrderedDict
+
 import pygame
 
 from config import CREAM, HUD_BG, HUD_BORDER, INK, STATUS_BG
 
 
+_TEXT_CACHE = OrderedDict()
+_PANEL_CACHE = OrderedDict()
+
+
+def _remember(cache, key, image, limit):
+    cache[key] = image
+    cache.move_to_end(key)
+    while len(cache) > limit:
+        cache.popitem(last=False)
+    return image
+
+
 def render_text(font, text, color=CREAM, antialias=True):
     """Texte antialiasé pour rester lisible après agrandissement."""
-    return font.render(str(text), antialias, color)
+    text = str(text)
+    key = (font, text, tuple(color), bool(antialias))
+    image = _TEXT_CACHE.get(key)
+    if image is not None:
+        _TEXT_CACHE.move_to_end(key)
+        return image
+    return _remember(
+        _TEXT_CACHE,
+        key,
+        font.render(text, antialias, color),
+        256,
+    )
 
 
 def clip_text(font, text, max_width):
@@ -30,19 +55,34 @@ def draw_panel(
 ):
     """Panneau arcade carre avec ombre et liseres; retourne son Rect."""
     rect = pygame.Rect(rect)
-    if shadow:
-        shadow_surf = pygame.Surface(rect.size, pygame.SRCALPHA)
-        pygame.draw.rect(shadow_surf, (7, 6, 20, 145), shadow_surf.get_rect())
-        surface.blit(shadow_surf, (rect.x + 3, rect.y + 3))
-
-    panel = pygame.Surface(rect.size, pygame.SRCALPHA)
-    pygame.draw.rect(panel, fill, panel.get_rect())
-    pygame.draw.rect(panel, border, panel.get_rect(), 1)
-    pygame.draw.line(panel, (255, 255, 255, 28), (1, 1), (rect.w - 2, 1), 1)
-    pygame.draw.line(panel, (0, 0, 0, 70), (1, rect.h - 2), (rect.w - 2, rect.h - 2), 1)
-    if accent is not None:
-        pygame.draw.rect(panel, accent, (0, 0, 4, rect.h))
-        pygame.draw.rect(panel, accent, (4, 0, max(0, rect.w - 4), 2))
+    fill = tuple(fill)
+    border = tuple(border)
+    accent = None if accent is None else tuple(accent)
+    key = (rect.size, fill, border, accent, bool(shadow))
+    panel = _PANEL_CACHE.get(key)
+    if panel is None:
+        extra = 3 if shadow else 0
+        panel = pygame.Surface(
+            (rect.w + extra, rect.h + extra),
+            pygame.SRCALPHA,
+        )
+        panel_rect = pygame.Rect(0, 0, rect.w, rect.h)
+        if shadow:
+            pygame.draw.rect(
+                panel,
+                (7, 6, 20, 145),
+                panel_rect.move(3, 3),
+            )
+        pygame.draw.rect(panel, fill, panel_rect)
+        pygame.draw.rect(panel, border, panel_rect, 1)
+        pygame.draw.line(panel, (255, 255, 255, 28), (1, 1), (rect.w - 2, 1), 1)
+        pygame.draw.line(panel, (0, 0, 0, 70), (1, rect.h - 2), (rect.w - 2, rect.h - 2), 1)
+        if accent is not None:
+            pygame.draw.rect(panel, accent, (0, 0, 4, rect.h))
+            pygame.draw.rect(panel, accent, (4, 0, max(0, rect.w - 4), 2))
+        _remember(_PANEL_CACHE, key, panel, 64)
+    else:
+        _PANEL_CACHE.move_to_end(key)
     surface.blit(panel, rect.topleft)
     return rect
 
