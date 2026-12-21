@@ -3,13 +3,16 @@ import asyncio
 
 import pygame
 
-from config import FPS, VIRTUAL_H, VIRTUAL_W
+from config import FPS, MOBILE_WEB, VIRTUAL_H, VIRTUAL_W
 from sprites import resource_path
+from ui import render_text
 
 
 MODE_SOLO_AI = "solo_ai"
 MODE_TWO_PLAYERS = "two_players"
 MODE_TRAINING = "solo_target"
+MODE_TOUR = "tour"
+MODE_DAILY = "daily"
 
 DIFFICULTY_EASY = "easy"
 DIFFICULTY_NORMAL = "normal"
@@ -24,9 +27,11 @@ BASE_CONTENT_W = 640
 _MENU_PANEL_CACHE = {}
 
 MODE_OPTIONS = (
-    (MODE_SOLO_AI, "SOLO IA", "Affronte l'ordinateur"),
-    (MODE_TWO_PLAYERS, "2 JOUEURS", "Jouez à tour de rôle"),
-    (MODE_TRAINING, "ENTRAÎNEMENT", "Vise une cible immobile"),
+    (MODE_SOLO_AI, "SOLO", "IA prudente, agressive ou démolisseuse ?"),
+    (MODE_TWO_PLAYERS, "DUEL", "Deux joueurs sur le même écran"),
+    (MODE_TRAINING, "ENTRAÎNEMENT", "Cible immobile et vent fixe"),
+    (MODE_TOUR, "CHAMPIONNAT", "Cinq villes, un point par ville"),
+    (MODE_DAILY, "DÉFI DU JOUR", "Touche la cible en un minimum de tirs"),
 )
 
 DIFFICULTY_OPTIONS = (
@@ -88,7 +93,7 @@ def _event_virtual_position(game, event):
 
 
 def _draw_center(surface, font, text, rect, color):
-    image = font.render(text, True, color)
+    image = render_text(font, text, color)
     surface.blit(image, image.get_rect(center=rect.center))
 
 
@@ -150,20 +155,15 @@ def draw_menu_background(game):
                 expanded = pygame.Surface((VIRTUAL_W, VIRTUAL_H))
                 offset = (VIRTUAL_W - background.get_width()) // 2
                 expanded.blit(background, (offset, 0))
-                if offset:
-                    side_width = min(offset, background.get_width() // 3)
-                    left = background.subsurface((0, 0, side_width, VIRTUAL_H))
-                    right = background.subsurface(
-                        (background.get_width() - side_width, 0, side_width, VIRTUAL_H)
-                    )
-                    expanded.blit(
-                        pygame.transform.flip(left, True, False),
-                        (offset - side_width, 0),
-                    )
-                    expanded.blit(
-                        pygame.transform.flip(right, True, False),
-                        (offset + background.get_width(), 0),
-                    )
+                # Prolonger seulement le ciel et les immeubles, sans cloner
+                # les gorilles sur les téléphones larges.
+                for side in (0, 1):
+                    edge = background.get_width() - 24 if side else 0
+                    strip = background.subsurface((edge, 0, 24, VIRTUAL_H))
+                    tile = pygame.transform.flip(strip, True, False)
+                    for j in range(0, offset, 24):
+                        x = offset + background.get_width() + j if side else offset - j - 24
+                        expanded.blit(strip if j % 48 else tile, (x, 0))
                 background = expanded
         except (OSError, pygame.error):
             background = False
@@ -264,10 +264,10 @@ def apply_menu_selection(game, mode, difficulty, score, reset_match=True):
     game.win_score = score
 
     if len(getattr(game, "players", ())) >= 2:
-        if mode == MODE_SOLO_AI:
+        if mode in (MODE_SOLO_AI, MODE_TOUR):
             game.players[0].name = "Joueur"
             game.players[1].name = "IA"
-        elif mode == MODE_TRAINING:
+        elif mode in (MODE_TRAINING, MODE_DAILY):
             game.players[0].name = "Joueur"
             game.players[1].name = "Cible"
         else:
@@ -291,20 +291,20 @@ def apply_menu_selection(game, mode, difficulty, score, reset_match=True):
 def _menu_rects():
     offset = max(0, (VIRTUAL_W - BASE_CONTENT_W) // 2)
     mode_rects = [
-        pygame.Rect(offset + 44 + index * 184, 94, 172, 62)
+        pygame.Rect(offset + 22 + index * 120, 97, 116, 44)
         for index in range(len(MODE_OPTIONS))
     ]
     difficulty_rects = [
-        pygame.Rect(offset + 251 + index * 104, 195, 94, 34)
+        pygame.Rect(offset + 228 + index * 88, 188, 83, 35)
         for index in range(len(DIFFICULTY_OPTIONS))
     ]
     return {
         "modes": mode_rects,
         "difficulties": difficulty_rects,
-        "score_minus": pygame.Rect(offset + 313, 246, 38, 34),
-        "score_plus": pygame.Rect(offset + 409, 246, 38, 34),
-        "sound": pygame.Rect(offset + 568, 14, 54, 30),
-        "play": pygame.Rect(offset + 190, 310, 260, 56),
+        "score_minus": pygame.Rect(offset + 317, 233, 43, 36),
+        "score_plus": pygame.Rect(offset + 408, 233, 43, 36),
+        "sound": pygame.Rect(offset + 24, 17, 64, 34),
+        "play": pygame.Rect(offset + 216, 304, 208, 51),
     }
 
 
@@ -312,82 +312,67 @@ def _draw_menu(game, mode, difficulty, score, pointer):
     draw_menu_background(game)
     surface = game.vsurf
     rects = _menu_rects()
-    offset = max(0, (VIRTUAL_W - BASE_CONTENT_W) // 2)
+    if not hasattr(game, "title_font"):
+        game.title_font = pygame.font.Font(None, 68)
+    cx = VIRTUAL_W // 2
 
-    title_back = pygame.Surface((390, 72), pygame.SRCALPHA)
-    pygame.draw.rect(title_back, (4, 15, 34, 185), title_back.get_rect(), border_radius=15)
-    surface.blit(title_back, (offset + 125, 5))
+    def center(text, y, color=(225, 238, 255), font=game.font_small):
+        image = render_text(font, text, color)
+        surface.blit(image, image.get_rect(center=(cx, y)))
 
-    title = game.font_big.render("GORILLAS", True, (255, 211, 78))
-    surface.blit(title, title.get_rect(center=(VIRTUAL_W // 2, 31)))
-    subtitle = game.font_small.render(
-        "Choisis, règle si besoin, puis lance la banane.",
-        True,
-        (207, 228, 244),
-    )
-    surface.blit(subtitle, subtitle.get_rect(center=(VIRTUAL_W // 2, 59)))
+    for y, color in [(55, (20, 12, 42)), (51, (161, 67, 25)), (47, (255, 215, 77))]:
+        center("GORILLAS", y, color, game.title_font)
+    for side in (-1, 1):
+        for j in range(3):
+            x = cx + side * (153 + 9 * j)
+            pygame.draw.polygon(surface, (255, 199, 61),
+                                [(x, 51), (x + 5, 42), (x + 9, 42), (x + 4, 51)])
 
-    sound = getattr(game, "sound", None)
-    muted = bool(getattr(sound, "muted", False))
-    _draw_button(
-        surface,
-        game.font_small,
-        rects["sound"],
-        "MUET" if muted else "SON",
-        selected=not muted,
-        hovered=pointer is not None and rects["sound"].collidepoint(pointer),
-        disabled=sound is None,
-    )
-
-    for index, (option, label, description) in enumerate(MODE_OPTIONS):
-        rect = rects["modes"][index]
-        _draw_button(
-            surface,
-            game.font_small,
-            rect,
-            label,
-            selected=mode == option,
-            hovered=pointer is not None and rect.collidepoint(pointer),
-        )
+    muted = getattr(getattr(game, "sound", None), "muted", False)
+    _draw_button(surface, game.font_small, rects["sound"],
+                 "MUET" if muted else "SON", selected=not muted)
+    for rect, (option, label, description) in zip(rects["modes"], MODE_OPTIONS):
+        _draw_button(surface, game.font_small, rect, label, selected=mode == option,
+                     hovered=pointer is not None and rect.collidepoint(pointer))
         if mode == option:
-            info = game.font_small.render(description, True, (255, 235, 168))
-            surface.blit(info, info.get_rect(center=(VIRTUAL_W // 2, 174)))
+            pygame.draw.rect(surface, (255, 206, 80),
+                             (rect.centerx - 16, rect.bottom - 4, 32, 3))
 
-    settings_rect = pygame.Rect(offset + 124, 184, 392, 108)
-    _draw_panel(surface, settings_rect)
+    _draw_panel(surface, pygame.Rect(cx - 190, 149, 380, 133), (8, 19, 42, 238))
+    center(next(item[2] for item in MODE_OPTIONS if item[0] == mode),
+           168, (255, 224, 138), game.font)
+    if mode == MODE_SOLO_AI:
+        surface.blit(render_text(game.font_small, "NIVEAU"), (cx - 170, 200))
+        for rect, (option, label) in zip(rects["difficulties"], DIFFICULTY_OPTIONS):
+            _draw_button(surface, game.font_small, rect, label,
+                         selected=difficulty == option,
+                         hovered=pointer is not None and rect.collidepoint(pointer))
+    elif mode == MODE_TOUR:
+        labels = ("MER", "PARIS", "TOKYO", "N.Y.", "NÉO")
+        pygame.draw.line(surface, (72, 97, 134), (cx - 132, 199), (cx + 132, 199), 2)
+        for i, label in enumerate(labels):
+            x = cx + (i - 2) * 66
+            tint = (255, 215 - i * 27, 85)
+            pygame.draw.circle(surface, tint, (x, 199), 6)
+            name = render_text(game.font_small, label, tint)
+            surface.blit(name, name.get_rect(center=(x, 218)))
+        center("Difficulté croissante  •  3 victoires pour gagner", 254)
+    elif mode == MODE_DAILY:
+        center("Une ville et un vent communs à tous", 206)
+        center("Nouveau défi à minuit UTC", 246, (111, 217, 250))
+    elif mode == MODE_TWO_PLAYERS:
+        center("Même vent pour les deux joueurs à chaque tour", 205)
+    else:
+        center("Ajuste l’angle et la puissance après chaque essai", 205)
 
-    difficulty_label = game.font_small.render("DIFFICULTÉ IA", True, (181, 206, 230))
-    surface.blit(difficulty_label, (offset + 145, 204))
-    difficulty_disabled = mode != MODE_SOLO_AI
-    for index, (option, label) in enumerate(DIFFICULTY_OPTIONS):
-        rect = rects["difficulties"][index]
-        _draw_button(
-            surface,
-            game.font_small,
-            rect,
-            label,
-            selected=difficulty == option and not difficulty_disabled,
-            hovered=(
-                not difficulty_disabled
-                and pointer is not None
-                and rect.collidepoint(pointer)
-            ),
-            disabled=difficulty_disabled,
-        )
-
-    score_label = game.font_small.render("POINTS POUR GAGNER", True, (181, 206, 230))
-    surface.blit(score_label, (offset + 145, 255))
-    for key, label in (("score_minus", "−"), ("score_plus", "+")):
-        rect = rects[key]
-        _draw_button(
-            surface,
-            game.font,
-            rect,
-            label,
-            hovered=pointer is not None and rect.collidepoint(pointer),
-        )
-    score_image = game.font_big.render(str(score), True, (255, 216, 86))
-    surface.blit(score_image, score_image.get_rect(center=(offset + 380, 263)))
+    if mode not in (MODE_TOUR, MODE_DAILY):
+        surface.blit(render_text(game.font_small, "POINTS POUR GAGNER"), (cx - 170, 245))
+        for key, label in (("score_minus", "−"), ("score_plus", "+")):
+            rect = rects[key]
+            _draw_button(surface, game.font, rect, label,
+                         hovered=pointer is not None and rect.collidepoint(pointer))
+        score_image = render_text(game.font_big, score, (255, 216, 86))
+        surface.blit(score_image, score_image.get_rect(center=(cx + 64, 252)))
 
     play = rects["play"]
     hovered = pointer is not None and play.collidepoint(pointer)
@@ -402,12 +387,13 @@ def _draw_menu(game, mode, difficulty, score, pointer):
     pygame.draw.rect(surface, (255, 238, 166), play, width=2, border_radius=13)
     _draw_center(surface, game.font_big, "JOUER", play, (17, 32, 52))
 
-    hint = game.font_small.render(
-        "Entrée : jouer   •   1 / 2 / 3 : mode   •   Échap : quitter",
-        True,
-        (162, 190, 213),
-    )
-    surface.blit(hint, hint.get_rect(center=(VIRTUAL_W // 2, 385)))
+    hint = "Une spéciale par joueur   •   Explosive ou rebond"
+    if not MOBILE_WEB:
+        hint = "1 à 5   Mode      •      Entrée   Jouer      •      V   Banane spéciale"
+    hint_image = render_text(game.font_small, hint, (212, 231, 254))
+    bar = hint_image.get_rect(center=(cx, 379)).inflate(24, 10)
+    _draw_panel(surface, bar, (6, 14, 33, 224), (38, 53, 86))
+    surface.blit(hint_image, hint_image.get_rect(center=bar.center))
 
 
 async def run_menu(game):
@@ -459,10 +445,16 @@ async def run_menu(game):
                 elif event.key in (pygame.K_3, pygame.K_KP3):
                     mode = MODE_TRAINING
                     _play_sound(game)
-                elif event.key in (pygame.K_MINUS, pygame.K_KP_MINUS, pygame.K_LEFT):
+                elif event.key in (pygame.K_4, pygame.K_KP4):
+                    mode = MODE_TOUR
+                    _play_sound(game)
+                elif event.key in (pygame.K_5, pygame.K_KP5):
+                    mode = MODE_DAILY
+                    _play_sound(game)
+                elif mode not in (MODE_TOUR, MODE_DAILY) and event.key in (pygame.K_MINUS, pygame.K_KP_MINUS, pygame.K_LEFT):
                     score = max(MIN_WIN_SCORE, score - 1)
                     _play_sound(game)
-                elif event.key in (pygame.K_PLUS, pygame.K_EQUALS, pygame.K_KP_PLUS, pygame.K_RIGHT):
+                elif mode not in (MODE_TOUR, MODE_DAILY) and event.key in (pygame.K_PLUS, pygame.K_EQUALS, pygame.K_KP_PLUS, pygame.K_RIGHT):
                     score = min(MAX_WIN_SCORE, score + 1)
                     _play_sound(game)
                 elif event.key == pygame.K_d and mode == MODE_SOLO_AI:
@@ -483,10 +475,10 @@ async def run_menu(game):
                         _play_sound(game)
                         break
                 else:
-                    if rects["score_minus"].collidepoint(position):
+                    if mode not in (MODE_TOUR, MODE_DAILY) and rects["score_minus"].collidepoint(position):
                         score = max(MIN_WIN_SCORE, score - 1)
                         _play_sound(game)
-                    elif rects["score_plus"].collidepoint(position):
+                    elif mode not in (MODE_TOUR, MODE_DAILY) and rects["score_plus"].collidepoint(position):
                         score = min(MAX_WIN_SCORE, score + 1)
                         _play_sound(game)
                     elif rects["sound"].collidepoint(position):

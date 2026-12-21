@@ -75,8 +75,14 @@ def choose_ai_relocation(game, player_index, target_index):
     opponent = game.players[target_index]
     def score(building_index):
         rect = game.city.rects[building_index]
+        personality = getattr(game, "ai_personality", "")
         distance = abs(rect.centerx - opponent.pos.x)
         too_close = max(0.0, 150.0 - distance) * 1.5
+        if personality == "agressif":
+            return -rect.top * 0.65 - distance * 0.60 - too_close
+        if personality == "prudent":
+            cracked = game.city._building_hits.get(building_index, 0)
+            return -rect.top + distance * 0.25 - 150 * cracked
         return -rect.top * 1.35 + min(distance, 430.0) * 0.08 - too_close
 
     best = max(candidates, key=score)
@@ -230,6 +236,7 @@ async def animate_relocation(game, player_index, building_index):
     duration = 0.58
     elapsed = 0.0
     player.move_available = False
+    player.previous_path = ()
     game.status_message = f"{player.name} change de toit !"
     game.sound.play("click")
 

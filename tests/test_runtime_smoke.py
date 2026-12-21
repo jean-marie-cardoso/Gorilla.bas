@@ -675,6 +675,176 @@ class RuntimeSmokeTests(unittest.TestCase):
             set(self.game.sound.sounds),
         )
 
+    def test_watch_and_two_hand_poses_replace_both_idle_arms(self):
+        from details import gesture
+
+        for i in (0, 1):
+            idle = self.game.spr.get_gorilla(i, "idle")
+            for kind in ("watch", "clap", "scared", "cling"):
+                image = self.game.spr.get_gorilla(i, "gesture").copy()
+                gesture(image, image.get_rect(), kind, 2, i)
+                for x in (18, 51):
+                    self.assertGreater(idle.get_at((x, 51)).a, 0)
+                    self.assertEqual(0, image.get_at((x, 51)).a)
+                self.assertEqual(idle.get_at((24, 62)), image.get_at((24, 62)))
+        self.game.aim_started = 0
+        self.game.scene_time = 9
+        with mock.patch.object(self.game.spr, "get_gorilla", wraps=self.game.spr.get_gorilla) as get:
+            self.game.draw_scene()
+        get.assert_any_call(1, "gesture")
+
+    def test_drag_across_sky_does_not_aim_or_throw(self):
+        events = [
+            pygame.event.Event(kind, x=x, y=y, finger_id=1)
+            for kind, x, y in ((pygame.FINGERDOWN, 0.1, 0.5),
+                               (pygame.FINGERMOTION, 0.5, 0.2),
+                               (pygame.FINGERUP, 0.9, 0.3))
+        ]
+        events.append(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_RETURN))
+        with mock.patch("pygame.event.get", return_value=events):
+            self.assertEqual((45, 180), asyncio.run(
+                self.ask_angle_power(self.game, self.game.players[0])))
+        self.assertFalse(self.game.banana_active)
+
+    def test_daily_stays_identical_after_other_rounds(self):
+        g = self.game
+        g.game_mode = "daily"
+        def layout():
+            return (g.city.city_style_name, g.city.atmosphere_name, g.wind,
+                    tuple(tuple(b) for b in g.city.rects),
+                    tuple(tuple(p.pos) for p in g.players),
+                    pygame.image.tobytes(g.city.mask, "RGBA"))
+        with mock.patch("main.daily_key", return_value="2026-03-19"):
+            g.reset_match()
+            first = layout()
+            g.city.generate(g.rng)
+            g.reset_match()
+            self.assertEqual(first, layout())
+        self.assertTrue(g.match_over(0))
+        self.assertFalse(g.match_over(1))
+
+    def test_wind_changes_once_per_pair_and_respects_weather(self):
+        from graphics import ATMOSPHERES
+        g = self.game
+        for name, theme in ATMOSPHERES.items():
+            g.city.set_atmosphere(name, g.rng)
+            g.wind = g.city.choose_wind(g.rng)
+            for _ in range(14):
+                initial = g.wind
+                g._switch_turn()
+                self.assertEqual(initial, g.wind)
+                g._switch_turn()
+                self.assertEqual(1, abs(g.wind - initial))
+                if name == "storm":
+                    self.assertIn(abs(g.wind), range(7, 11))
+                else:
+                    self.assertTrue(theme["wind"][0] <= g.wind <= theme["wind"][1])
+        for mode in ("daily", "solo_target"):
+            g.game_mode = mode
+            initial = g.wind
+            for _ in range(4):
+                g._switch_turn()
+                self.assertEqual(initial, g.wind)
+                self.assertEqual(0, g.current_player)
+
+    def test_championship_all_five_stages_even_after_majority(self):
+        from menu import apply_menu_selection
+        from rules import TOUR
+
+        g = self.game
+        apply_menu_selection(g, "tour", "hard", 1)
+        visited = []
+        async def hit(_dt):
+            visited.append((g.city.city_style_name, g.ai_difficulty, g.ai_personality))
+            g.banana_active = False
+            return "hit_p1" if g.stage < 3 else "hit_p0"
+
+        g.clock = SimpleNamespace(tick=lambda fps: 33)
+        g.update_banana = hit
+        g.show_city_intro = mock.AsyncMock(return_value=None)
+        g.celebrate_point = mock.AsyncMock(return_value=None)
+        g.play_winning_replay = mock.AsyncMock(return_value=None)
+        g.show_victory = mock.AsyncMock(return_value="menu")
+        g.wait_for_ai_shot = mock.AsyncMock(return_value=(40, 100))
+        with mock.patch("main.ask_angle_power", return_value=(40, 100)), \
+                mock.patch("main.choose_ai_relocation", return_value=None):
+            self.assertEqual("menu", asyncio.run(g.run_match()))
+        self.assertEqual([row[:3] for row in TOUR], visited)
+        self.assertEqual([3, 2], [p.score for p in g.players])
+        g.show_victory.assert_awaited_once_with(0)
+        g._draw_results(0)
+
+    def test_special_is_spent_only_on_throw_and_once_per_match(self):
+        g = self.game
+        p = g.players[0]
+        for key in (pygame.K_v, pygame.K_RETURN):
+            pygame.event.post(pygame.event.Event(pygame.KEYDOWN, key=key))
+        values = asyncio.run(self.ask_angle_power(g, p))
+        self.assertEqual("explosive", p.ammo)
+        self.assertTrue(p.special_available)
+        g.fire_banana(p, *values)
+        self.assertEqual("explosive", g.projectile)
+        self.assertFalse(p.special_available)
+        g.new_city()
+        self.assertTrue(g.players[1].special_available)
+        p.ammo = "rebond"
+        g.fire_banana(p, *values)
+        self.assertEqual("classique", g.projectile)
+        self.assertEqual(2, p.stats.shots)
+        g.reset_match()
+        self.assertTrue(p.special_available)
+        self.assertEqual(0, p.stats.shots)
+
+    def test_bounce_once_then_damage(self):
+        g = self.game
+        g.animate_explosion = mock.AsyncMock(return_value=None)
+        g.players[0].ammo = "rebond"
+        g.fire_banana(g.players[0], 45, 180)
+        roof = g.city.rects[len(g.city.rects) // 2]
+        g.city.mask.fill((0, 0, 0, 0))
+        pygame.draw.rect(g.city.mask, "white", roof)
+        g.banana_pos.update(roof.centerx, roof.top - 1)
+        g.banana_vel.update(0, 150)
+        self.assertIsNone(asyncio.run(g.update_banana(0.02)))
+        self.assertTrue(g.banana_active)
+        self.assertLess(g.banana_vel.y, 0)
+        self.assertFalse(g.city._building_hits)
+        g.banana_pos.update(roof.centerx, roof.top - 1)
+        g.banana_vel.update(0, 150)
+        self.assertIn(asyncio.run(g.update_banana(0.02)), ("block", "collapse"))
+        self.assertFalse(g.banana_active)
+        self.assertEqual(1, sum(g.city._building_hits.values()))
+
+    def test_explosive_collapses_roof_with_player_without_awarding_point(self):
+        g = self.game
+        g.animate_explosion = mock.AsyncMock(return_value=None)
+        p, target = g.players
+        p.ammo = "explosive"
+        g.fire_banana(p, 40, 160)
+        roof = g.city.rects[target.building_index]
+        g.banana_pos.update(roof.centerx, roof.top - 1)
+        g.banana_vel.update(0, 150)
+        with mock.patch.object(g, "_first_player_hit", return_value=None):
+            self.assertEqual("collapse", asyncio.run(g.update_banana(0.02)))
+        self.assertEqual((1, 0, 0), (p.stats.demolitions, p.stats.hits, p.score))
+        fall = g.city._collapses[-1]
+        self.assertEqual(roof.top, g.city.falling_roof(fall, g.scene_time)[1])
+        self.assertEqual(target.pos.y, g.city.falling_roof(fall, g.scene_time + 2)[1])
+        for t in (0.1, 0.5, 0.8, 1.1, 1.6):
+            g.scene_time = t
+            g.draw_scene()
+        self.assertFalse(g.city.should_collapse_at(target.pos))
+
+    def test_stats_count_direct_hits_and_longest_shot(self):
+        from rules import ShotStats
+        stats = ShotStats()
+        stats.shots = 5
+        stats.record_hit(310, 52, 200)
+        stats.record_hit(270, 42, 155)
+        self.assertEqual(40, stats.accuracy)
+        self.assertEqual((310, 52, 200), stats.best)
+        self.assertEqual(270, stats.last_hit)
+
 
 if __name__ == "__main__":
     unittest.main()

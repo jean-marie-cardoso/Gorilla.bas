@@ -179,11 +179,81 @@ body.is-standalone #fullscreen-toggle {
     font: 900 16px/1 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
 }
 
+body.aiming canvas#canvas.emscripten {
+    transform-origin: center top !important;
+    transform: translate(-50%, -50%) scale(var(--aim-scale, 1)) !important;
+}
+
 #gorilla-aim-controls {
     left: var(--game-center-x) !important;
     bottom: calc(var(--safe-bottom) + 8px) !important;
     width: min(calc(var(--safe-width) - 12px), var(--game-width)) !important;
     max-width: min(calc(var(--safe-width) - 12px), var(--game-width)) !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    background: #0c1932 !important;
+    border-color: #3a5174 !important;
+}
+
+#gorilla-ammo {
+    flex: none;
+    height: 48px;
+    width: 106px;
+    border: 1px solid #6277a1;
+    border-radius: 10px;
+    background: #223555;
+    box-shadow: 0 4px #0f2441;
+    color: #e2ebff;
+    font: 800 13px system-ui, sans-serif;
+    cursor: pointer;
+    touch-action: manipulation;
+}
+
+#gorilla-ammo[data-special="true"] {
+    background: #633d91;
+    border-color: #cfacfe;
+    color: #fff3ff;
+}
+
+#gorilla-ammo:disabled {
+    opacity: .48;
+}
+
+body.compact-landscape #gorilla-ammo {
+    width: 86px;
+    font-size: 11px !important;
+}
+
+@media (max-width: 760px), (max-height: 430px) {
+    body.compact-landscape #gorilla-aim-controls label {
+        grid-template-columns: minmax(0, 1fr) 36px !important;
+        grid-template-rows: 15px 26px;
+        gap: 0 3px !important;
+    }
+
+    body.compact-landscape #gorilla-aim-controls label > span {
+        grid-column: 1 / -1;
+        margin-left: 4px;
+    }
+
+    body.compact-landscape #gorilla-aim-controls input[type="range"] {
+        min-width: 0 !important;
+        height: 26px !important;
+    }
+
+    body.compact-landscape #gorilla-aim-controls label output {
+        width: 36px !important;
+        height: 24px !important;
+    }
+}
+
+@media (max-width: 510px) {
+    body.compact-landscape #gorilla-aim-controls {
+        flex-wrap: wrap !important;
+    }
+    body.compact-landscape #gorilla-aim-controls label {
+        flex-basis: 44% !important;
+    }
 }
 
 body.compact-landscape #gorilla-aim-controls {
@@ -193,24 +263,11 @@ body.compact-landscape #gorilla-aim-controls {
     font-size: 12px !important;
 }
 
-body.compact-landscape #gorilla-aim-controls label {
-    grid-template-columns: auto minmax(54px, 1fr) 42px !important;
-    gap: 4px !important;
-    flex: 1 1 145px !important;
-}
-
 body.compact-landscape #gorilla-aim-controls label > span {
     font-size: 11px !important;
 }
 
-body.compact-landscape #gorilla-aim-controls input[type="range"] {
-    min-width: 54px !important;
-    height: 34px !important;
-}
-
 body.compact-landscape #gorilla-aim-controls output {
-    width: 42px !important;
-    height: 28px !important;
     font-size: 12px !important;
 }
 

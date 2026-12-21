@@ -7,6 +7,7 @@ import pygame
 from browser_input import BrowserAimControls
 from config import FPS, VIRTUAL_H, VIRTUAL_W
 from movement import can_relocate
+from rules import SHOTS
 from ui import draw_center_text
 
 
@@ -106,11 +107,12 @@ def _event_virtual_position(game, event):
 def _aim_rects():
     offset = max(0, VIRTUAL_W - 640)
     return {
-        "panel": pygame.Rect(374 + offset, 220, 250, 166),
-        "angle": pygame.Rect(394 + offset, 267, 210, 12),
-        "power": pygame.Rect(394 + offset, 317, 210, 12),
-        "move": pygame.Rect(394 + offset, 344, 96, 32),
-        "fire": pygame.Rect(498 + offset, 344, 106, 32),
+        "panel": pygame.Rect(8, 334, 624 + offset, 60),
+        "angle": pygame.Rect(23, 370, 141 + offset // 2, 9),
+        "power": pygame.Rect(188 + offset // 2, 370, 141 + offset // 2, 9),
+        "ammo": pygame.Rect(349 + offset, 342, 97, 41),
+        "move": pygame.Rect(454 + offset, 342, 78, 41),
+        "fire": pygame.Rect(540 + offset, 342, 82, 41),
     }
 
 
@@ -155,7 +157,7 @@ def _draw_aim_guide(game, player, angle, power):
     length = 25.0 + (power - MIN_POWER) / (MAX_POWER - MIN_POWER) * 34.0
     for distance in range(12, int(length), 8):
         point = start + direction * distance
-        if 0 <= point.x < VIRTUAL_W and 0 <= point.y < VIRTUAL_H:
+        if 0 <= point.x < VIRTUAL_W and 46 <= point.y < VIRTUAL_H:
             radius = 3 if distance < 28 else 2
             pygame.draw.circle(
                 game.vsurf,
@@ -181,8 +183,12 @@ def _draw_aim_panel(game, player, angle, power, pointer=None):
     )
     surface.blit(layer, panel)
 
-    title = game.font.render("RÉGLAGE DU TIR", True, (255, 211, 78))
-    surface.blit(title, title.get_rect(center=(panel.centerx, panel.y + 20)))
+    ammo = rects["ammo"]
+    color = (119, 68, 148) if player.ammo != SHOTS[0] else (40, 58, 93)
+    pygame.draw.rect(surface, color, ammo, border_radius=8)
+    label = player.ammo.upper() if player.special_available else "UTILISÉE"
+    text = game.font_small.render(label, True, (255, 237, 191))
+    surface.blit(text, text.get_rect(center=ammo.center))
     _draw_slider(
         surface,
         game.font_small,
@@ -239,16 +245,6 @@ def _draw_aim_panel(game, player, angle, power, pointer=None):
     fire_text = game.font.render("TIRER", True, (12, 29, 50))
     surface.blit(fire_text, fire_text.get_rect(center=fire.center))
 
-    help_text = game.font_small.render(
-        "Flèches : régler   •   B : bouger   •   Entrée : tirer",
-        True,
-        (226, 236, 246),
-    )
-    help_back = pygame.Surface((help_text.get_width() + 18, 23), pygame.SRCALPHA)
-    pygame.draw.rect(help_back, (3, 13, 28, 195), help_back.get_rect(), border_radius=8)
-    help_back.blit(help_text, (9, 4))
-    surface.blit(help_back, help_back.get_rect(midbottom=(VIRTUAL_W // 2, VIRTUAL_H - 5)))
-
 
 async def ask_angle_power(game, player):
     """Attend un tir humain.
@@ -259,15 +255,25 @@ async def ask_angle_power(game, player):
     clairement les deux actions.
     """
     angle, power = get_remembered_shot(player)
+    game.aim_started = game.scene_time
     web_controls = BrowserAimControls()
     web_controls.show(
         angle,
         power,
         can_move=can_relocate(game, game.current_player),
+        ammo=player.ammo,
+        special_available=player.special_available,
+        lowest=max(p.pos.y for p in game.players),
     )
     active_slider = None
     pointer = None
     game.menu_requested = False
+
+    def cycle_ammo():
+        if player.special_available:
+            player.ammo = SHOTS[(SHOTS.index(player.ammo) + 1) % len(SHOTS)]
+            web_controls.set_ammo(player.ammo)
+            _play_sound(game)
 
     def update_slider(name, position):
         nonlocal angle, power
@@ -291,6 +297,8 @@ async def ask_angle_power(game, player):
                 if values is not None:
                     angle = _clamp(values[0], MIN_ANGLE, MAX_ANGLE)
                     power = _clamp(values[1], MIN_POWER, MAX_POWER)
+                    if player.special_available and values[2] in SHOTS:
+                        player.ammo = values[2]
                 if web_controls.cancelled():
                     game.menu_requested = True
                     return None
@@ -341,6 +349,9 @@ async def ask_angle_power(game, player):
                     if event.key == pygame.K_m:
                         _toggle_sound(game)
                         continue
+                    if event.key == pygame.K_v:
+                        cycle_ammo()
+                        continue
 
                     fine = not (event.mod & pygame.KMOD_SHIFT)
                     angle_step = 1.0 if fine else 5.0
@@ -364,6 +375,9 @@ async def ask_angle_power(game, player):
                         power = _clamp(power, MIN_POWER, MAX_POWER)
                         web_controls.set_values(angle, power)
 
+                if web_controls.available:
+                    # Les contrôles HTML sont seuls actifs sur le web.
+                    continue
                 if event.type in (pygame.MOUSEBUTTONDOWN, pygame.FINGERDOWN):
                     position = _event_virtual_position(game, event)
                     if position is None:
@@ -386,6 +400,8 @@ async def ask_angle_power(game, player):
                     if active_slider is not None:
                         update_slider(active_slider, position)
                         active_slider = None
+                    elif position is not None and _aim_rects()["ammo"].collidepoint(position):
+                        cycle_ammo()
                     elif position is not None and _aim_rects()["fire"].collidepoint(position):
                         _play_sound(game)
                         return remember_shot(player, angle, power)
@@ -402,9 +418,19 @@ async def ask_angle_power(game, player):
             game.draw_scene()
             _draw_aim_guide(game, player, angle, power)
             if not web_controls.available:
+                lowest = max(p.pos.y for p in game.players)
+                if lowest > 330:
+                    size = round(VIRTUAL_W * 330 / lowest), round(VIRTUAL_H * 330 / lowest)
+                    if getattr(game, "_aim_size", None) != size:
+                        game._aim_size = size
+                        game._aim_image = pygame.Surface(size, pygame.SRCALPHA)
+                    reduced = pygame.transform.scale(game.vsurf, size, game._aim_image)
+                    game.vsurf.fill((5, 10, 25))
+                    game.vsurf.blit(reduced, ((VIRTUAL_W - size[0]) // 2, 0))
                 _draw_aim_panel(game, player, angle, power, pointer)
             game.blit_scaled()
             pygame.display.flip()
             await asyncio.sleep(0)
     finally:
+        game.aim_started = None
         web_controls.hide()

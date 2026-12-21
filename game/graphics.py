@@ -11,9 +11,6 @@ from config import (
     CREAM,
     EXPLOSION_RADIUS,
     HUD_ACTIVE,
-    HUD_BG,
-    HUD_BG_SOFT,
-    HUD_BORDER,
     SKY_GLOW,
     SKY_HORIZON,
     SKY_MIDDLE,
@@ -26,6 +23,7 @@ from config import (
     WIND_MAX,
 )
 from ui import clip_text, draw_panel, draw_toast, render_text
+from details import draw_cracks, facade, gesture
 
 
 # Noms historiques conserves pour les modules externes.
@@ -64,8 +62,14 @@ def _draw_moon(surface, center, expression="smile"):
     pygame.draw.circle(surface, (174, 184, 174), (center_x + 14, center_y + 11), 3)
 
     ink = (64, 67, 82)
-    pygame.draw.rect(surface, ink, (center_x - 8, center_y - 4, 3, 4))
-    pygame.draw.rect(surface, ink, (center_x + 5, center_y - 4, 3, 4))
+    for offset in (-7, 7):
+        x = center_x + offset
+        if expression == "blink":
+            pygame.draw.lines(surface, ink, False, [
+                (x - 3, center_y - 3), (x, center_y - 1), (x + 3, center_y - 3)
+            ], 2)
+        else:
+            pygame.draw.rect(surface, ink, (x - 1, center_y - 4, 3, 4))
     if expression == "surprised":
         pygame.draw.circle(surface, ink, (center_x, center_y + 9), 3)
         pygame.draw.circle(surface, (232, 235, 210), (center_x, center_y + 9), 1)
@@ -404,6 +408,10 @@ class City:
         self._scene_banana_active = False
         self._hud_active = 0
         self._generation = 0
+        self.play_area = self.mask.get_rect()
+        self._wind_offset = 0.0
+        self._shutters = []
+        self._signs = {}
         self.city_style_name = "new_york"
 
     @property
@@ -496,8 +504,12 @@ class City:
             return rng.choice((-1, 1)) * rng.randint(7, WIND_MAX)
         return rng.randint(wind[0], wind[1])
 
-    def generate(self, rng: random.Random):
+    def generate(self, rng: random.Random, style=None, daily=False):
         self._generation += 1
+        self._wind_offset = 0.0
+        self._shutters.clear()
+        self.play_area.width = 640 if daily else VIRTUAL_W
+        self.play_area.centerx = VIRTUAL_W // 2
         self._banana_trail.clear()
         self._smoke_plumes.clear()
         self._debris_particles.clear()
@@ -508,25 +520,29 @@ class City:
         choices = [
             name
             for name in ATMOSPHERE_NAMES
-            if self._generation == 1 or name != self.atmosphere_name
+            if daily or self._generation == 1 or name != self.atmosphere_name
         ]
-        self.set_atmosphere(rng.choice(choices), rng, rebuild=False)
+        # Le nombre de particules et la largeur d'écran ne doivent pas
+        # changer le tirage des immeubles du défi quotidien.
+        weather = rng.choice(choices)
+        scenery_rng = random.Random(rng.getrandbits(32)) if daily else rng
+        self.set_atmosphere(weather, scenery_rng, rebuild=False)
 
         city_choices = [
             name
             for name in CITY_STYLE_NAMES
-            if self._generation == 1 or name != self.city_style_name
+            if daily or self._generation == 1 or name != self.city_style_name
         ]
-        self.city_style_name = rng.choice(city_choices)
+        self.city_style_name = style or rng.choice(city_choices)
         city_settings = CITY_STYLES[self.city_style_name]
 
-        width_factor = VIRTUAL_W / 640.0
+        width_factor = self.play_area.width / 640.0
         count = max(
             12,
             round(rng.randint(*city_settings["count"]) * width_factor),
         )
-        remaining = VIRTUAL_W
-        x = 0
+        remaining = self.play_area.width
+        x = self.play_area.x
         widths = []
         for index in range(count):
             slots = count - index
@@ -665,7 +681,7 @@ class City:
             )
             x += width
 
-        self._build_far_layer(rng)
+        self._build_far_layer(scenery_rng)
         self.rebuild_mask()
         self._prepare_building_life(rng)
 
@@ -685,6 +701,8 @@ class City:
                 for column, state in enumerate(line):
                     xx = rect.left + 5 + column * step
                     if xx + 5 >= rect.right or rng.random() >= 0.09:
+                        continue
+                    if any(s.colliderect((xx, yy, 5, 7)) for s in self._signs.values()):
                         continue
                     self._living_windows.append(
                         {
@@ -822,6 +840,8 @@ class City:
                 )
 
         for beacon in self._antenna_lights:
+            if not self.mask.get_at((beacon["x"], beacon["y"])).a:
+                continue
             bright = int(scene_time * 1.8 + beacon["phase"]) % 4 == 0
             color = (255, 92, 92) if bright else (96, 41, 61)
             pygame.draw.rect(
@@ -833,8 +853,37 @@ class City:
         self._building_life_revision = self._damage_revision
         surface.blit(target, (0, 0))
 
+    def close_shutters(self, impact, scene_time):
+        if self._shutters and scene_time < self._shutters[0][1] + 1.0:
+            return
+        nearby = [
+            w["rect"] for w in self._living_windows
+            if w["intact"] and abs(w["rect"].centerx - impact[0]) < 40
+            and abs(w["rect"].centery - impact[1]) < 58
+        ]
+        self._shutters = [(r, scene_time) for r in nearby[:3]]
+
+    def draw_shutters(self, surface, scene_time):
+        if not self._shutters:
+            return
+        age = scene_time - self._shutters[0][1]
+        if age >= 1.4:
+            self._shutters.clear()
+            return
+        for r, _ in self._shutters:
+            if not self._window_is_intact(r):
+                continue
+            pygame.draw.rect(surface, (255, 219, 118), r)
+            pygame.draw.circle(surface, (46, 37, 61), r.center, 2)
+            width = min(3, max(0, int((age - 0.12) * 13)))
+            for x in (r.x, r.right - width):
+                pygame.draw.rect(surface, (60, 44, 69), (x, r.y, width, r.h))
+
     def _building_index_at(self, center):
         cx, cy = int(center[0]), int(center[1])
+        for i, rect in enumerate(self.rects):
+            if rect.left <= cx < rect.right and rect.top - 18 <= cy < rect.bottom:
+                return i
         candidates = [
             (index, rect)
             for index, rect in enumerate(self.rects)
@@ -849,6 +898,8 @@ class City:
         if index is None:
             return False
         rect = self.rects[index]
+        if rect.height <= 24:
+            return False
         collapse_line = rect.top + max(28, int(rect.height * 0.30))
         crater_bottom = int(center[1]) + EXPLOSION_RADIUS + 5
         return (
@@ -899,7 +950,7 @@ class City:
         step = max(7, rubble.width // 6)
         x = rubble.left
         while x < rubble.right:
-            peak = rubble.top + ((x * 7 + index * 11) % 9)
+            peak = rubble.top + (((x - self.play_area.x) * 7 + index * 11) % 9)
             points.append((x, peak))
             x += step
         points.extend([(rubble.right, rubble.top + 5), (rubble.right, rubble.bottom)])
@@ -938,6 +989,8 @@ class City:
             self._collapses.append(
                 {
                     "rect": old_rect,
+                    "building_index": index,
+                    "rubble_top": rubble.top,
                     "image": fragment,
                     "start": float(scene_time),
                     "duration": 1.15,
@@ -1126,6 +1179,15 @@ class City:
             ],
         )
 
+    @staticmethod
+    def falling_roof(collapse, scene_time):
+        # La structure tremble puis cède. La chute accélère jusqu'aux débris.
+        t = (scene_time - collapse["start"]) / collapse["duration"]
+        progress = max(0.0, min(1.0, (t - 0.21) / 0.79))
+        jitter = (2 if int(t * 36) % 2 else -2) if t < 0.21 else 0
+        top = collapse["rect"].top
+        return jitter, round(top + (collapse["rubble_top"] - top) * progress ** 2)
+
     def draw_emergency_effects(self, surface, scene_time):
         """Parachutistes, incendies et pompiers, avec listes très limitées."""
         collapses_alive = []
@@ -1139,13 +1201,14 @@ class City:
             collapses_alive.append(collapse)
             progress = age / collapse["duration"]
             rect = collapse["rect"]
-            height = max(12, int(rect.height * (1.0 - progress * 0.88)))
+            jitter, top = self.falling_roof(collapse, scene_time)
+            height = rect.bottom - top
             crushed = pygame.transform.scale(
                 collapse["image"],
                 (rect.width, height),
             )
             crushed.set_alpha(int(255 * (1.0 - progress * 0.42)))
-            surface.blit(crushed, (rect.x, rect.bottom - height))
+            surface.blit(crushed, (rect.x + jitter, top))
             dust_y = rect.bottom - min(22, int(progress * 28))
             for index in range(8):
                 dust_x = rect.left + (index * 17 + collapse["seed"]) % rect.width
@@ -1744,6 +1807,11 @@ class City:
             )
         pygame.draw.rect(self._far_layer, (*shadow, 235), (0, 354, VIRTUAL_W, 46))
 
+    def shift_wind(self, scene_time, old, new):
+        # Conserve la position des nuages et des précipitations à la bascule.
+        self._wind_offset += scene_time * (old - new)
+        self._weather_stamp = self._haze_stamp = None
+
     def draw_background(self, surface, scene_time=None, wind_value=0):
         if scene_time is None:
             scene_time = pygame.time.get_ticks() / 1000.0
@@ -1758,12 +1826,11 @@ class City:
                 pygame.draw.rect(surface, (220, 183, 174), (x - 1, y, 4, 1))
 
         wind_strength = max(-WIND_MAX, min(WIND_MAX, float(wind_value)))
-        wind_direction = -1.0 if wind_strength < 0 else (1.0 if wind_strength > 0 else 0.0)
-        wind_factor = abs(wind_strength) / float(WIND_MAX)
+        drift = (scene_time * wind_strength + self._wind_offset) / WIND_MAX
         for cloud in self._clouds:
             image = cloud["surface"]
             span = VIRTUAL_W + image.get_width() * 2
-            travel = scene_time * cloud["speed"] * wind_factor * wind_direction
+            travel = drift * cloud["speed"]
             x = (cloud["x"] + travel) % span - image.get_width()
             surface.blit(image, (int(x), cloud["y"]))
 
@@ -1781,6 +1848,7 @@ class City:
                         (
                             particle["x"]
                             + scene_time * (2.0 + wind_value * 0.25)
+                            + self._wind_offset * 0.25
                         )
                         % VIRTUAL_W
                     )
@@ -1832,7 +1900,7 @@ class City:
             y = (particle["y"] + scene_time * speed) % (VIRTUAL_H + 28) - 14
             if weather == "snow":
                 drift = (
-                    scene_time * wind_value * 3.0
+                    (scene_time * wind_value + self._wind_offset) * 3.0
                     + math.sin(scene_time * 1.8 + particle["phase"]) * 10.0
                 )
                 x = (particle["x"] + drift) % (VIRTUAL_W + 16) - 8
@@ -1844,8 +1912,8 @@ class City:
                     radius,
                 )
             else:
-                drift_speed = wind_value * (5.2 if weather == "storm" else 3.6)
-                x = (particle["x"] + scene_time * drift_speed) % (VIRTUAL_W + 28) - 14
+                drift = (scene_time * wind_value + self._wind_offset) * (5.2 if weather == "storm" else 3.6)
+                x = (particle["x"] + drift) % (VIRTUAL_W + 28) - 14
                 slant = int(wind_value * (0.95 if weather == "storm" else 0.65))
                 length = 11 + particle["size"] * (3 if weather == "storm" else 2)
                 color = (
@@ -1879,6 +1947,7 @@ class City:
 
     def rebuild_mask(self):
         self.mask.fill((0, 0, 0, 0))
+        self._signs.clear()
         for index, rect in enumerate(self.rects):
             if index < len(self._styles):
                 style = self._styles[index]
@@ -2082,11 +2151,15 @@ class City:
                         (xx + 1, yy + 1, 3, 5),
                     )
 
+        sign = facade(self.mask, rect, self.city_style_name, index, shadow, highlight, outline)
+        if sign:
+            self._signs[index] = sign
 
-def explode_in_city(city: City, center, scene_time=None, strong=False):
+
+def explode_in_city(city: City, center, scene_time=None, strong=False, explosive=False):
     """Creuse un cratere irregulier et garde un bord sombre dans la facade."""
     cx, cy = int(center[0]), int(center[1])
-    radius = EXPLOSION_RADIUS + (8 if strong else 5)
+    radius = 43 if explosive else EXPLOSION_RADIUS + (8 if strong else 5)
     source = city.mask.copy()
     left = max(0, cx - radius - 4)
     right = min(VIRTUAL_W - 1, cx + radius + 4)
@@ -2101,7 +2174,7 @@ def explode_in_city(city: City, center, scene_time=None, strong=False):
                 if source.get_at((x, y)).a == 0:
                     continue
                 distance = math.hypot(x - cx, y - cy)
-                chip = ((x * 17 + y * 31) % 7) - 3
+                chip = (((x - city.play_area.x) * 17 + y * 31) % 7) - 3
                 edge = radius + chip * 0.65
                 if distance <= edge:
                     city.mask.set_at((x, y), (0, 0, 0, 0))
@@ -2111,6 +2184,15 @@ def explode_in_city(city: City, center, scene_time=None, strong=False):
     finally:
         source.unlock()
         city.mask.unlock()
+    index = city._building_index_at(center)
+    if index is not None:
+        draw_cracks(city.mask, city.rects[index], center, radius)
+        sign = city._signs.pop(index, None)
+        if sign:
+            for x in range(sign.left, sign.right):
+                for y in range(sign.top, sign.bottom):
+                    if city.mask.get_at((x, y)).a:
+                        city.mask.set_at((x, y), (32, 29, 48))
     city._damage_revision += 1
     if scene_time is not None:
         city.add_damage_effect(center, scene_time, strong=strong)
@@ -2197,16 +2279,7 @@ def draw_wind_indicator(vsurf, font, wind_value, position=None):
     direction_color = (93, 211, 238) if value < 0 else (255, 190, 72)
     if value == 0:
         direction_color = (204, 194, 215)
-    draw_panel(
-        vsurf,
-        panel,
-        fill=HUD_BG_SOFT,
-        border=HUD_BORDER,
-        accent=direction_color,
-        shadow=True,
-    )
-
-    label = render_text(font, "VENT", (200, 184, 209))
+    label = render_text(font, "VENT", (184, 198, 226))
     value_text = render_text(font, f"{value:+d}", CREAM)
     compact = panel.width < 100
     side_pad = 6 if compact else 10
@@ -2217,7 +2290,7 @@ def draw_wind_indicator(vsurf, font, wind_value, position=None):
         (panel.right - value_text.get_width() - value_pad, panel.y + 3),
     )
 
-    line_y = panel.bottom - 8
+    line_y = panel.bottom - 11
     left = panel.x + (7 if compact else 12)
     right = panel.right - (6 if compact else 10)
     center_x = (left + right) // 2
@@ -2252,35 +2325,41 @@ def _active_player(city, players, banana_active, explicit):
     return city._hud_active
 
 
-def _draw_player_card(surface, player, index, active, font, font_small):
-    width = 176
-    x = 8 if index == 0 else VIRTUAL_W - width - 8
-    rect = pygame.Rect(x, 7, width, 40)
-    player_color = tuple(player.color[:3]) if hasattr(player, "color") else (210, 190, 220)
-    accent = HUD_ACTIVE if active else player_color
-    border = HUD_ACTIVE if active else HUD_BORDER
-    draw_panel(surface, rect, fill=HUD_BG, border=border, accent=accent, shadow=True)
+def draw_match_bar(surface, players, current, font, small, wind, mode, stage, personality):
+    """Une seule ligne de score, avec le vent toujours à gauche du duel."""
+    cx = VIRTUAL_W // 2
+    hud = pygame.Rect(10, 7, VIRTUAL_W - 20, 35)
+    draw_panel(surface, hud, fill=(8, 15, 36, 229), border=(55, 74, 107), shadow=False)
+    for index, player in enumerate(players):
+        tint = (101, 207, 255) if index == 0 else (255, 152, 74)
+        x = hud.left + 10 if index == 0 else hud.right - 156
+        badge = pygame.Rect(x, 13, 23, 23)
+        pygame.draw.rect(surface, tint, badge, border_radius=5)
+        number = render_text(font, index + 1, (12, 24, 49))
+        surface.blit(number, number.get_rect(center=badge.center))
+        name = render_text(font, clip_text(font, player.name, 107),
+                           WHITE if index == current else (171, 190, 218))
+        surface.blit(name, name.get_rect(midleft=(x + 31, 24)))
+        if index == current:
+            pygame.draw.rect(surface, tint, (x, 39, 31 + name.get_width(), 3))
 
-    tag = render_text(font_small, f"P{index + 1}", accent)
-    surface.blit(tag, (rect.x + 10, rect.y + 3))
-
-    name = clip_text(font, player.name, 112)
-    name_img = render_text(font, name, CREAM if active else (226, 211, 224))
-    surface.blit(name_img, (rect.x + 31, rect.y + 8))
-
-    score = render_text(font, str(player.score), BANANA_YELLOW if active else WHITE)
-    surface.blit(score, (rect.right - score.get_width() - 10, rect.y + 8))
-    if active:
-        pygame.draw.rect(surface, HUD_ACTIVE, (rect.x + 10, rect.bottom - 5, 13, 2))
-
-
-def _draw_score_panel(surface, players, font, font_small):
-    rect = pygame.Rect(VIRTUAL_W // 2 - 53, 6, 106, 41)
-    draw_panel(surface, rect, fill=(16, 13, 34, 238), border=(184, 90, 114), shadow=True)
-    label = render_text(font_small, "DUEL", (212, 154, 163))
-    surface.blit(label, (rect.centerx - label.get_width() // 2, rect.y + 2))
-    score = render_text(font, f"{players[0].score}  :  {players[1].score}", CREAM)
-    surface.blit(score, (rect.centerx - score.get_width() // 2, rect.bottom - score.get_height() - 3))
+    draw_wind_indicator(surface, small, wind)
+    if mode == "daily":
+        count = players[0].stats.shots
+        score = f"{count} TIR" + ("S" if count != 1 else "")
+    else:
+        score = f"{players[0].score}   -   {players[1].score}"
+    text = render_text(font, score, BANANA_YELLOW)
+    surface.blit(text, text.get_rect(center=(cx, 24)))
+    info = {
+        "tour": f"ÉTAPE {stage + 1}/5",
+        "daily": "DÉFI",
+        "solo_target": "CIBLE",
+        "two_players": "DUEL",
+    }.get(mode, personality.upper())
+    right = pygame.Rect(cx + 43, 7, hud.right - 165 - cx - 43, 35)
+    tag = render_text(small, clip_text(small, info, right.width), (179, 202, 233))
+    surface.blit(tag, tag.get_rect(center=right.center))
 
 
 def _point_xy(point):
@@ -2469,6 +2548,12 @@ def draw_scene(
     banana_trail=None,
     scene_time=None,
     sun_expression=None,
+    aiming_since=None,
+    mode="two_players",
+    stage=0,
+    personality="",
+    projectile="classique",
+    camera=None,
 ):
     """Rendu complet. Tous les nouveaux arguments sont optionnels."""
     if scene_time is None:
@@ -2476,7 +2561,7 @@ def draw_scene(
 
     city.draw_background(vsurf, scene_time, wind_value)
 
-    expression = sun_expression
+    expression = sun_expression if banana_active else "smile"
     if expression is None:
         expression = "blink" if int(scene_time * 2) % 17 == 0 else "smile"
         if banana_active:
@@ -2490,11 +2575,15 @@ def draw_scene(
         _draw_moon(vsurf, sun_rect.center, expression)
     vsurf.blit(city.mask, (0, 0))
     city.draw_building_life(vsurf, scene_time)
+    city.draw_shutters(vsurf, scene_time)
     city.draw_damage_effects(vsurf, scene_time)
     city.draw_emergency_effects(vsurf, scene_time)
     city.draw_lightning_glow(vsurf, scene_time)
 
     current = _active_player(city, players, banana_active, active_player)
+    if aiming_since is not None:
+        for x, y in players[current].previous_path:
+            pygame.draw.circle(vsurf, (106, 131, 165), (x, y), 1)
 
     # Gorilles, posés directement sur leur toit.
     for index, player in enumerate(players):
@@ -2506,6 +2595,30 @@ def draw_scene(
             banana_pos,
             scene_time,
         )
+        feet = player.pos.y
+        for fall in city._collapses:
+            if fall["building_index"] == player.building_index:
+                jitter, feet = city.falling_roof(fall, scene_time)
+                if 0.26 < scene_time - fall["start"] < 0.76:
+                    reaction = "cling"
+                    # Les bras retiennent brièvement une corniche, puis lâchent.
+                    feet -= int(9 * math.sin((scene_time - fall["start"] - 0.26) * math.tau))
+                else:
+                    reaction = "scared"
+        if reaction == "laugh":
+            remaining = player.reaction_until - scene_time
+            if remaining < 1.25:
+                reaction, bob = ("clap" if remaining > 0.64 else "taunt"), 0
+        if aiming_since is not None and index != current and not reaction and player.state == "idle":
+            waiting = scene_time - aiming_since
+            if waiting > 8 and (waiting - 8) % 12 < 2:
+                reaction = "watch"
+            elif city.atmosphere_name in ("rain", "storm") and 1 < waiting % 9 < 5:
+                reaction = "umbrella"
+        if reaction in ("watch", "clap", "scared", "cling"):
+            render_state = "gesture"
+        elif reaction and reaction != "laugh":
+            render_state = "idle"
         if hasattr(spr, "get_gorilla"):
             image = spr.get_gorilla(index, render_state)
         else:
@@ -2517,7 +2630,7 @@ def draw_scene(
         rect = image.get_rect(
             midbottom=(
                 int(player.pos.x) + jitter,
-                int(player.pos.y) - bob,
+                int(feet) - bob + 2,
             )
         )
         vsurf.blit(image, rect)
@@ -2527,7 +2640,9 @@ def draw_scene(
             and (scene_time + index * 1.9) % 4.7 < 0.11
         )
         _draw_gorilla_reaction(vsurf, rect, reaction, blink, font_small)
-        if index == current and not banana_active:
+        if reaction:
+            gesture(vsurf, rect, reaction, scene_time, index)
+        if index == current and aiming_since is not None:
             marker_y = max(50, rect.top - 7)
             pygame.draw.polygon(
                 vsurf,
@@ -2544,12 +2659,14 @@ def draw_scene(
         pixel_angle = round((banana_angle_deg % 360) / 15.0) * 15.0
         rotated = pygame.transform.rotate(spr.banana, pixel_angle)
         rect = rotated.get_rect(center=(int(banana_pos.x), int(banana_pos.y)))
+        if projectile != "classique":
+            tint = (255, 98, 56) if projectile == "explosive" else (104, 239, 251)
+            pygame.draw.circle(vsurf, tint, rect.center, 14, 2)
         vsurf.blit(rotated, rect)
 
     city.draw_weather_foreground(vsurf, scene_time, wind_value)
-    _draw_player_card(vsurf, players[0], 0, current == 0, font, font_small)
-    _draw_player_card(vsurf, players[1], 1, current == 1, font, font_small)
-    _draw_score_panel(vsurf, players, font, font_small)
-    draw_wind_indicator(vsurf, font_small, wind_value)
-    if status_message:
-        draw_toast(vsurf, font_small, status_message)
+    if camera:
+        camera()
+    draw_match_bar(vsurf, players, current, font, font_small, wind_value, mode, stage, personality)
+    if status_message and (aiming_since is None or scene_time - aiming_since < 1.15):
+        draw_toast(vsurf, font_small, status_message, y=46 if aiming_since is not None else None)

@@ -133,5 +133,16 @@ def first_segment_collision(start, end, is_solid, max_spacing=1.0):
     return None
 
 
-def out_of_bounds(pos):
-    return pos.x < -80 or pos.x > VIRTUAL_W + 80 or pos.y > VIRTUAL_H + 80 or pos.y < -300
+def out_of_bounds(pos, left=0, right=VIRTUAL_W):
+    return pos.x < left - 80 or pos.x > right + 80 or pos.y > VIRTUAL_H + 80 or pos.y < -300
+
+
+def ricochet(previous, velocity, is_solid):
+    """Un seul rebond amorti, sur le toit ou contre une façade."""
+    probe = previous.copy()
+    probe.x += 2 if velocity.x > 0 else -2
+    horizontal = is_solid(probe)
+    result = velocity.copy()
+    result.x *= -0.78 if horizontal else 0.86
+    result.y *= 0.86 if horizontal else -0.78
+    return result

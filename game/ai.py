@@ -114,6 +114,10 @@ def _simulate_shot(game, shooter_idx, target_idx, angle_deg, power):
             return 0.0
 
         if building_hit is not None:
+            if getattr(game, "ai_personality", "") == "démolisseur":
+                index = game.city._building_index_at(building_hit[0])
+                if index == target.building_index and game.city.rects[index].height > 24:
+                    return -15 if game.city.should_collapse_at(building_hit[0]) else -5
             return best_distance + 35.0
 
         if out_of_bounds(current):
@@ -132,9 +136,14 @@ def choose_ai_shot(game, shooter_idx=1, target_idx=0):
     game.ai_shots_taken = shots_taken + 1
 
     candidates = []
+    tactic = getattr(game, "ai_personality", "")
     for angle in range(24, 79, 4):
         for power in range(90, 361, 12):
             score = _simulate_shot(game, shooter_idx, target_idx, angle, power)
+            if tactic == "prudent":
+                score += abs(58 - angle) * 0.5
+            elif tactic == "agressif":
+                score += (angle - 24) * 0.6
             candidates.append((score, angle, power))
 
     if not candidates:
@@ -152,7 +161,7 @@ def choose_ai_shot(game, shooter_idx=1, target_idx=0):
     max_rank = min(max_rank, len(candidates))
     _, angle, power = game.rng.choice(candidates[min_rank:max_rank])
 
-    learning = 1.0 - experience * 0.08
+    learning = (1.0 - experience * 0.08) * getattr(game, "ai_error", 1.0)
     angle_spread = profile["angle_spread"] * learning
     power_spread = profile["power_spread"] * learning
     angle_error = game.rng.uniform(-angle_spread, angle_spread)
@@ -164,4 +173,9 @@ def choose_ai_shot(game, shooter_idx=1, target_idx=0):
 
     angle = max(12.0, min(84.0, angle + angle_error))
     power = max(55.0, min(390.0, power * (1.0 + power_error)))
+    shooter = game.players[shooter_idx]
+    if getattr(shooter, "special_available", False) and (
+        shots_taken >= 2 or (tactic == "démolisseur" and shots_taken >= 1)
+    ):
+        shooter.ammo = "rebond" if tactic == "prudent" else "explosive"
     return angle, power

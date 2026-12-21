@@ -21,7 +21,23 @@ Modes :
 
 - solo contre une IA facile, normale ou difficile ;
 - duel local à deux joueurs ;
-- entraînement sur cible immobile.
+- entraînement sur cible immobile, avec vent fixe ;
+- championnat sur cinq villes, du bord de mer à Néo-City. Chaque ville
+  rapporte un point, les cinq étapes sont jouées et la majorité gagne ;
+- défi du jour, renouvelé à minuit UTC. Tout le monde retrouve la même
+  ville, les mêmes positions et le même vent. But : toucher la cible
+  en un minimum de tirs. Le compteur repart à zéro en rejouant.
+
+Dans les duels et le championnat, le vent évolue d'un cran après deux
+tirs dans la même ville. Chaque joueur retrouve sur son tour la trace
+discrète de son dernier essai. Elle disparaît après un déplacement ou
+un changement de ville. Aucun calcul de la future trajectoire à l'écran.
+Les IA ont trois styles : prudent, agressif et démolisseur.
+
+La première frappe fissure un immeuble. Une frappe profonde ou un second
+impact le fait tomber, avec son occupant. Seul un contact direct avec le
+gorille rapporte le point. En fin de partie, le bilan indique les tirs,
+la précision, les immeubles détruits et le tir réussi le plus long.
 
 Chaque nouvelle ville reçoit une ambiance différente : crépuscule, grand
 soleil, nuit éclairée, pluie, neige ou tempête. La météo suit exactement le
@@ -44,6 +60,11 @@ vibre au tir et à l'explosion. Le tir gagnant est rejoué au ralenti.
 Contrôles :
 
 - souris ou tactile : régler les curseurs, puis toucher `TIRER` ;
+- `CLASSIQUE` ou touche `V` : faire défiler classique, explosive et rebond.
+  Une seule spéciale par joueur pour toute la partie, consommée au lancer.
+  L'explosive inflige deux dégâts à l'immeuble. La rebondissante ricoche
+  une fois avant d'exploser ;
+- touches `1` à `5` dans le menu : choisir le mode ;
 - `BOUGER` : une fois par ville, choisir un toit voisin puis tirer ;
 - bouton `⛶` : passer en plein écran sur Android, iPad et ordinateur ;
 - flèches : angle et puissance ; `Maj` fait un grand pas ;

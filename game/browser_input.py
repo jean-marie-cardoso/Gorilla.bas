@@ -268,7 +268,7 @@ class BrowserAimControls:
   const state = { fired: false, moveRequested: false, cancelled: false };
   const panel = document.createElement("section");
   panel.id = "gorilla-aim-controls";
-  panel.setAttribute("aria-label", "Réglage du tir");
+  panel.setAttribute("aria-label", "R\u00e9glage du tir");
   panel.style.cssText = [
     "position:fixed",
     "left:50%",
@@ -349,6 +349,21 @@ class BrowserAimControls:
   const angle = makeRange("Angle", 5, 85, 1);
   const power = makeRange("Puissance", 50, 400, 5);
 
+  const ammo = document.createElement("button");
+  ammo.type = "button";
+  ammo.id = "gorilla-ammo";
+  const shots = ["classique", "explosive", "rebond"];
+  const setAmmo = (value) => {
+    state.ammo = value;
+    ammo.textContent = ammo.disabled ? "UTILIS\u00c9E" : value.toUpperCase();
+    ammo.dataset.special = String(value !== "classique");
+    ammo.setAttribute("aria-label", "Banane " + value + ". Changer de type. Une sp\u00e9ciale par partie.");
+  };
+  ammo.addEventListener("click", () => {
+    setAmmo(shots[(shots.indexOf(state.ammo) + 1) % shots.length]);
+    ammo.blur();
+  });
+
   const move = document.createElement("button");
   move.type = "button";
   move.textContent = "BOUGER";
@@ -393,6 +408,7 @@ class BrowserAimControls:
 
   panel.appendChild(angle.group);
   panel.appendChild(power.group);
+  panel.appendChild(ammo);
   panel.appendChild(move);
   panel.appendChild(fire);
   document.body.appendChild(panel);
@@ -408,7 +424,10 @@ class BrowserAimControls:
     if (event.key === "Escape") {
       event.preventDefault();
       state.cancelled = true;
-    } else if (event.key === "Enter" && event.target !== fire) {
+    } else if (event.key.toLowerCase() === "v") {
+      event.preventDefault();
+      ammo.click();
+    } else if (event.key === "Enter" && event.target.tagName !== "BUTTON") {
       event.preventDefault();
       state.fired = true;
     }
@@ -457,6 +476,12 @@ class BrowserAimControls:
     move.style.minWidth = compact ? "72px" : (portrait ? "82px" : "88px");
     move.style.padding = compact ? "0 7px" : "0 12px";
     move.style.fontSize = compact ? "12px" : "14px";
+    if (panel.style.display !== "none") {
+      const height = window.GorillaViewport?.height || window.innerHeight;
+      const room = height - panel.offsetHeight - 11;
+      const scale = Math.max(.45, Math.min(1, room * 400 / (height * state.lowest)));
+      document.getElementById("canvas").style.setProperty("--aim-scale", String(scale));
+    }
   };
   window.addEventListener("resize", applyLayout);
   if (window.visualViewport) {
@@ -464,26 +489,31 @@ class BrowserAimControls:
   }
 
   window.GorillaAimControls = {
-    show(angleValue, powerValue, canMove) {
+    show(angleValue, powerValue, canMove, kind, specialAvailable, lowest) {
+      state.lowest = lowest;
       state.fired = false;
       state.moveRequested = false;
       state.cancelled = false;
       setRange(angle, angleValue);
       setRange(power, powerValue);
       setMoveAvailable(Boolean(canMove));
-      applyLayout();
+      ammo.disabled = !specialAvailable;
+      setAmmo(kind);
       panel.style.display = "flex";
       document.body.classList.add("aiming");
+      applyLayout();
       window.GorillaMobileShell?.scheduleViewportSync();
     },
     hide() {
       panel.style.display = "none";
       document.body.classList.remove("aiming");
+      document.getElementById("canvas").style.removeProperty("--aim-scale");
       window.GorillaMobileShell?.scheduleViewportSync();
       state.fired = false;
       state.moveRequested = false;
       state.cancelled = false;
     },
+    setAmmo,
     setValues(angleValue, powerValue) {
       setRange(angle, angleValue);
       setRange(power, powerValue);
@@ -491,7 +521,8 @@ class BrowserAimControls:
     values() {
       return {
         angle: Number(angle.input.value),
-        power: Number(power.input.value)
+        power: Number(power.input.value),
+        ammo: state.ammo
       };
     },
     fired() {
@@ -516,20 +547,28 @@ class BrowserAimControls:
 """
         return bool(self._eval(code))
 
-    def show(self, angle=45.0, power=180.0, can_move=False):
+    def show(self, angle=45.0, power=180.0, can_move=False,
+             ammo="classique", special_available=True, lowest=300):
         if self.available:
             self._eval(
-                "window.GorillaAimControls.show(%s, %s, %s)"
+                "window.GorillaAimControls.show(%s, %s, %s, %s, %s, %s)"
                 % (
                     json.dumps(float(angle)),
                     json.dumps(float(power)),
                     json.dumps(bool(can_move)),
+                    json.dumps(ammo),
+                    json.dumps(bool(special_available)),
+                    json.dumps(float(lowest)),
                 )
             )
 
     def hide(self):
         if self.available:
             self._eval("window.GorillaAimControls.hide()")
+
+    def set_ammo(self, kind):
+        if self.available:
+            self._eval("window.GorillaAimControls.setAmmo(%s)" % json.dumps(kind))
 
     def set_values(self, angle, power):
         if self.available:
@@ -544,7 +583,7 @@ class BrowserAimControls:
         raw = self._eval("JSON.stringify(window.GorillaAimControls.values())")
         try:
             values = json.loads(str(raw))
-            return float(values["angle"]), float(values["power"])
+            return float(values["angle"]), float(values["power"]), values["ammo"]
         except (KeyError, TypeError, ValueError, json.JSONDecodeError):
             return None
 

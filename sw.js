@@ -1,15 +1,15 @@
-const SHELL_CACHE_NAME = "gorillas-shell-v34";
+const SHELL_CACHE_NAME = "gorillas-shell-v35";
 const RUNTIME_CACHE_NAME = "gorillas-pygbag-0.9.3-cp312";
 const APP_SHELL = [
     "./",
     "./index.html",
     "./manifest.webmanifest",
-    "./mobile-shell.css",
-    "./mobile-shell.js",
+    "./mobile-shell.css?v=35",
+    "./mobile-shell.js?v=35",
     "./favicon.png",
     "./icon-192.png",
     "./apple-touch-icon.png",
-    "./gorilla.version.web.tar.gz?v=qbasic-deluxe-34",
+    "./gorilla.version.web.tar.gz?v=qbasic-deluxe-35",
 ];
 
 function isRuntimeAsset(url) {

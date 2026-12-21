@@ -314,8 +314,13 @@ class Sprites:
                 sun_surprised,
                 self.sun.get_size(),
             ),
-            "blink": self.sun,
+            "blink": self.sun.copy(),
         }
+        blink = self.sun_frames["blink"]
+        for x in (29, 47):
+            pygame.draw.ellipse(blink, (255, 193, 21), (x - 6, 32, 12, 12))
+            pygame.draw.lines(blink, (84, 36, 36), False,
+                              [(x - 4, 36), (x, 39), (x + 4, 36)], 2)
         self.banana = _scale_to_height(self.banana, BANANA_H_TARGET)
         self._build_gorilla_teams()
 
@@ -327,10 +332,24 @@ class Sprites:
             "rightup": self.gorilla_rightup,
         }
         orange = {
-            state: _orange_team_variant(image)
+            state: _orange_team_variant(pygame.transform.flip(image, True, False))
             for state, image in blue.items()
         }
         self.gorilla_teams = (blue, orange)
+        # Pour les gestes à deux mains, conserver le torse et les épaules
+        # du maillot, mais retirer les deux bras pendants du sprite de repos.
+        if not USE_PROCEDURAL_PIXEL_SPRITES:
+            for index, team in enumerate(self.gorilla_teams):
+                body = team["idle"].copy()
+                for y, end, left, right in (
+                    (32, 37, 27, 47), (37, 41, 24, 46), (41, 45, 27, 45),
+                    (45, 49, 27, 46), (49, 53, 25, 47), (53, 57, 24, 47),
+                ):
+                    if index:
+                        left, right = 68 - right, 68 - left
+                    body.fill((0, 0, 0, 0), (0, y, left, end - y))
+                    body.fill((0, 0, 0, 0), (right, y, 68 - right, end - y))
+                team["gesture"] = body
 
     def get_gorilla(self, player_index=0, state="idle"):
         team = self.gorilla_teams[int(player_index) % len(self.gorilla_teams)]

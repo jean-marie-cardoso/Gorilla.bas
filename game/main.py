@@ -28,10 +28,13 @@ from movement import (
 from physics import (
     first_segment_collision,
     out_of_bounds,
+    ricochet,
     segment_circle_intersection,
     step_ballistic,
 )
 from sprites import Sprites
+from rules import PERSONALITIES, SHOTS, TOUR, ShotStats, daily_key, next_wind
+from ui import draw_center_text, draw_panel, render_text
 
 
 WINNING_REPLAY_DURATION = 2.8
@@ -61,6 +64,10 @@ class Player:
         self.move_available = True
         self.reaction = ""
         self.reaction_until = 0.0
+        self.special_available = True
+        self.ammo = SHOTS[0]
+        self.previous_path = ()
+        self.stats = ShotStats()
 
 
 class Game:
@@ -95,6 +102,18 @@ class Game:
         self.game_mode = "solo_ai"
         self.ai_difficulty = "normal"
         self.ai_shots_taken = 0
+        self.ai_personality = "prudent"
+        self.ai_error = 1.0
+        self.stage = 0
+        self.day = ""
+        self.turn_shots = 0
+        self.aim_started = None
+        self.projectile = SHOTS[0]
+        self._bounced = False
+        self.focus = None
+        self._camera = None
+        self._blast = None
+        self.deciding_distance = None
 
         self.city = City()
         self.sun_rect = self.spr.sun.get_rect(center=(VIRTUAL_W // 2, 78))
@@ -229,7 +248,13 @@ class Game:
         return int(x), int(y)
 
     def new_city(self):
-        self.city.generate(self.rng)
+        daily = self.game_mode == "daily"
+        rng = random.Random("gorillas-" + self.day) if daily else self.rng
+        style = None
+        if self.game_mode == "tour":
+            style, self.ai_difficulty, self.ai_personality, self.ai_error = TOUR[self.stage]
+            self.ai_shots_taken = 0
+        self.city.generate(rng, style=style, daily=daily)
         left_high = max(1, len(self.city.rects) // 3)
         right_low = max(
             len(self.city.rects) // 3 * 2,
@@ -252,7 +277,15 @@ class Game:
             >= 36
         ]
         if varied_pairs:
-            left_idx, right_idx = self.rng.choice(varied_pairs)
+            if daily:
+                # Même défi sur tous les écrans, y compris face au vent.
+                moderate = [
+                    (a, b) for a, b in varied_pairs
+                    if 215 <= self.city.rects[b].centerx - self.city.rects[a].centerx <= 360
+                    and self.city.rects[a].height >= 130
+                ]
+                varied_pairs = moderate or varied_pairs
+            left_idx, right_idx = rng.choice(varied_pairs)
         else:
             left_idx, right_idx = max(
                 roof_pairs,
@@ -270,7 +303,12 @@ class Game:
             player.move_available = True
             player.reaction = ""
             player.reaction_until = 0.0
-        self.wind = self.city.choose_wind(self.rng)
+            player.previous_path = ()
+            player.ammo = SHOTS[0]
+        self.wind = self.city.choose_wind(rng)
+        self.turn_shots = 0
+        self.focus = None
+        self.status_message = ""
         self.banana_active = False
         self.banana_trail.clear()
         self.shot_path.clear()
@@ -281,12 +319,20 @@ class Game:
         self._impact_preview_timer = 0.0
 
     def reset_match(self):
+        self.deciding_distance = None
+        self.day = daily_key() if self.game_mode == "daily" else ""
+        self.stage = 0
+        self.ai_error = 1.0
+        if self.game_mode == "solo_ai":
+            self.ai_personality = self.rng.choice(PERSONALITIES)
         for player in self.players:
             player.score = 0
             player.last_angle = 45.0
             player.last_power = 180.0
             player.state = "idle"
             player.move_available = True
+            player.stats = ShotStats()
+            player.special_available = True
         self.current_player = 0
         self.other_player = 1
         self.ai_shots_taken = 0
@@ -294,10 +340,10 @@ class Game:
         self.new_city()
 
     def is_solo_target_mode(self):
-        return self.game_mode == "solo_target"
+        return self.game_mode in ("solo_target", "daily")
 
     def is_solo_ai_mode(self):
-        return self.game_mode == "solo_ai"
+        return self.game_mode in ("solo_ai", "tour")
 
     def is_ai_turn(self):
         return self.is_solo_ai_mode() and self.current_player == 1
@@ -325,7 +371,33 @@ class Game:
             banana_trail=self.banana_trail,
             scene_time=self.scene_time,
             sun_expression=self.sun_expression,
+            aiming_since=self.aim_started,
+            mode=self.game_mode,
+            stage=self.stage,
+            personality=self.ai_personality,
+            projectile=self.projectile,
+            camera=self._apply_camera if self.focus or self._blast else None,
         )
+
+    def _apply_camera(self):
+        if self._blast:
+            pos, progress, radius = self._blast
+            draw_explosion_frame(self.vsurf, pos, progress, max_radius=radius)
+        if not self.focus:
+            return
+        point, start, duration = self.focus
+        progress = (self.scene_time - start) / duration
+        if progress >= 1:
+            self.focus = None
+            return
+        zoom = 1 + 0.13 * math.sin(math.pi * progress) ** 2
+        area = pygame.Rect(0, 0, round(VIRTUAL_W / zoom), round(VIRTUAL_H / zoom))
+        area.center = (round(point.x), round(point.y))
+        area.clamp_ip(self.vsurf.get_rect())
+        if self._camera is None:
+            self._camera = self.vsurf.copy()
+        pygame.transform.scale(self.vsurf.subsurface(area), self.vsurf.get_size(), self._camera)
+        self.vsurf.blit(self._camera, (0, 0))
 
     def _set_reaction(self, player_index, reaction, duration=1.0):
         if not 0 <= player_index < len(self.players):
@@ -387,7 +459,7 @@ class Game:
 
     async def wait_for_ai_shot(self):
         old_status = self.status_message
-        self.status_message = "L'IA réfléchit..."
+        self.status_message = f"IA · {self.ai_personality.upper()}…"
         elapsed = 0.0
         while elapsed < 0.62:
             for event in pygame.event.get():
@@ -463,8 +535,13 @@ class Game:
                 True,
                 (255, 218, 91),
             )
+            tag = self.city.city_style_tagline
+            if self.game_mode == "tour":
+                tag = f"ÉTAPE {self.stage + 1} / {len(TOUR)}    •    IA {self.ai_personality.upper()}"
+            elif self.day:
+                tag = f"DÉFI DU {self.day}    •    LE MOINS DE TIRS POSSIBLE"
             subtitle = self.font_small.render(
-                self.city.city_style_tagline,
+                tag,
                 True,
                 (225, 236, 246),
             )
@@ -485,6 +562,7 @@ class Game:
 
     async def play_winning_replay(self):
         """Rejoue lentement la trajectoire, puis garde l'impact à l'écran."""
+        self.focus = None
         if len(self.shot_path) < 2:
             return None
         duration = WINNING_REPLAY_DURATION
@@ -573,6 +651,16 @@ class Game:
         power = max(50.0, min(400.0, float(power)))
         player.last_angle = angle_deg
         player.last_power = power
+        self.projectile = player.ammo if player.special_available else SHOTS[0]
+        for p in self.players:
+            p.reaction = ""
+        if self.projectile != SHOTS[0]:
+            player.special_available = False
+        player.ammo = SHOTS[0]
+        player.stats.shots += 1
+        self._bounced = False
+        self.focus = None
+        self.sun_expression = "happy"
 
         angle = math.radians(angle_deg)
         velocity_x = math.cos(angle) * power
@@ -589,7 +677,7 @@ class Game:
         self.banana_trail = [start.copy()]
         self.shot_path = [start.copy()]
         self._shot_min_distances = [float("inf"), float("inf")]
-        player.state = "leftup" if player is self.players[0] else "rightup"
+        player.state = "leftup"
         self._throw_pose_timer = 0.28
         self._ignore_self_index = self.current_player
         self._ignore_self_timer = 0.22
@@ -617,13 +705,10 @@ class Game:
             self.scene_time += dt
             progress = min(1.0, elapsed / duration)
 
+            radius = 58 if self.projectile == "explosive" else (50 if strong else 38)
+            self._blast = ((int(x), int(y)), progress, radius)
             self.draw_scene()
-            draw_explosion_frame(
-                self.vsurf,
-                (int(x), int(y)),
-                progress,
-                max_radius=50 if strong else 38,
-            )
+            self._blast = None
             decay = 1.0 - progress
             shake = (
                 self.rng.randint(-shake_strength, shake_strength) * decay,
@@ -690,6 +775,9 @@ class Game:
             )
             if hit is not None:
                 impact, _ = hit
+                self.city.close_shutters(impact, self.scene_time)
+                if self.projectile == "rebond" and not self._bounced:
+                    return
                 launched = self.city.launch_parachutists(
                     impact,
                     self.scene_time,
@@ -721,6 +809,9 @@ class Game:
             self.banana_angle = (
                 self.banana_angle + BANANA_ROT_SPEED * step_dt
             ) % 360
+            self.sun_expression = (
+                "blink" if self.banana_pos.distance_to(self.sun_rect.center) < 70 else "happy"
+            )
             if (
                 not self.shot_path
                 or self.shot_path[-1].distance_to(self.banana_pos) >= 2.5
@@ -777,6 +868,14 @@ class Game:
                 building_t is None or player_t <= building_t
             ):
                 _, hit_index, center = player_hit
+                if hit_index == self.other_player:
+                    shooter = self.players[self.current_player]
+                    shooter.stats.record_hit(
+                        shooter.pos.distance_to(self.players[hit_index].pos),
+                        shooter.last_angle,
+                        shooter.last_power,
+                    )
+                self.focus = (center, self.scene_time, 1.1)
                 self.banana_active = False
                 self.players[self.current_player].state = "idle"
                 self.players[hit_index].state = "sad"
@@ -798,15 +897,28 @@ class Game:
 
             if building_hit is not None:
                 impact, _ = building_hit
+                if self.projectile == "rebond" and not self._bounced:
+                    self._bounced = True
+                    self.banana_vel = ricochet(previous, self.banana_vel, self._solid_at)
+                    self.banana_pos = previous
+                    self.shot_path.append(impact.copy())
+                    self._impact_preview_timer = 0.0
+                    self.sound.play("impact")
+                    continue
                 self.banana_active = False
                 self.players[self.current_player].state = "idle"
                 self.city.register_building_hit(impact)
+                explosive = self.projectile == "explosive"
+                if explosive:
+                    # Double dégât au bâtiment seulement. Le gorille doit être touché.
+                    self.city.register_building_hit(impact)
                 collapse = self.city.should_collapse_at(impact)
                 explode_in_city(
                     self.city,
                     (int(impact.x), int(impact.y)),
                     scene_time=self.scene_time,
                     strong=collapse,
+                    explosive=explosive,
                 )
                 collapse_info = (
                     self.city.collapse_building_at(
@@ -817,10 +929,13 @@ class Game:
                     else None
                 )
                 if collapse_info is not None:
-                    building_index, _, rubble = collapse_info
+                    building_index, old, rubble = collapse_info
+                    self.focus = (Vector2(old.center), self.scene_time, 1.55)
+                    self.players[self.current_player].stats.demolitions += 1
                     for player_index, player in enumerate(self.players):
                         if player.building_index == building_index:
                             player.pos.y = rubble.top
+                            player.previous_path = ()
                             self._set_reaction(
                                 player_index,
                                 "scared",
@@ -828,19 +943,21 @@ class Game:
                             )
                 self.shot_path.append(Vector2(impact))
                 target = self.other_player
-                if self._shot_min_distances[target] < 78:
+                fallen = collapse_info and self.players[target].building_index == collapse_info[0]
+                if fallen or self._shot_min_distances[target] < 78:
                     self._set_reaction(target, "scared", 2.0)
                 else:
                     self._set_reaction(target, "laugh", 2.0)
                 animation_action = await self.animate_explosion(
                     impact.x,
                     impact.y,
+                    strong=explosive,
                 )
                 if animation_action:
                     return animation_action
                 return "collapse" if collapse_info is not None else "block"
 
-            if out_of_bounds(self.banana_pos):
+            if out_of_bounds(self.banana_pos, self.city.play_area.left, self.city.play_area.right):
                 self.banana_active = False
                 self.players[self.current_player].state = "idle"
                 target = self.other_player
@@ -850,11 +967,6 @@ class Game:
                     self._set_reaction(target, "laugh", 2.0)
                 return "miss"
 
-            self.sun_expression = (
-                "surprised"
-                if self.banana_pos.distance_to(Vector2(self.sun_rect.center)) < 72
-                else "happy"
-            )
         return None
 
     async def celebrate_point(self, winner):
@@ -885,8 +997,44 @@ class Game:
         pygame.draw.rect(self.vsurf, color, rect, border_radius=7)
         pygame.draw.rect(self.vsurf, border, rect, 2, border_radius=7)
         text_color = (19, 22, 47) if selected else (247, 240, 222)
-        text = self.font.render(label, True, text_color)
+        text = render_text(self.font, label, text_color)
         self.vsurf.blit(text, text.get_rect(center=rect.center))
+
+    def _draw_results(self, winner):
+        cx = VIRTUAL_W // 2
+        left, right = self.players
+        champion = self.players[winner]
+        title = f"{champion.name} gagne !"
+        subtitle = f"{left.score}  -  {right.score}"
+        if self.game_mode == "daily":
+            title = "Défi réussi !"
+            subtitle = f"{self.day}    •    {left.stats.shots} tir" + ("s" if left.stats.shots != 1 else "")
+        elif self.game_mode == "tour":
+            title = f"{champion.name} remporte le championnat !"
+        elif self.is_solo_target_mode():
+            title = "Entraînement terminé"
+            subtitle = "1 cible touchée" if left.score == 1 else f"{left.score} cibles touchées"
+        draw_center_text(self.vsurf, self.font_big, title, 36, BANANA_YELLOW, INK)
+        draw_center_text(self.vsurf, self.font, subtitle, 70)
+        draw_panel(self.vsurf, (cx - 219, 97, 438, 138), fill=(8, 17, 38, 244))
+        duel = not self.is_solo_target_mode()
+        for i, player in enumerate(self.players if duel else [left]):
+            stats = player.stats
+            x = cx + (i * 212 - 106 if duel else 0)
+            lines = [
+                (player.name.upper(), player.color),
+                (f"{stats.hits} / {stats.shots} tirs réussis   •   {stats.accuracy} %", CREAM),
+                (f"Immeubles détruits   {stats.demolitions}", CREAM),
+            ]
+            if stats.best:
+                distance, angle, power = stats.best
+                lines.append((f"Record   {distance:.0f} px   •   {angle:.0f}° / {power:.0f}", BANANA_YELLOW))
+            for j, (text, color) in enumerate(lines):
+                image = render_text(self.font if not j else self.font_small, text, color)
+                self.vsurf.blit(image, image.get_rect(center=(x, 116 + 23 * j)))
+        if self.deciding_distance is not None:
+            draw_center_text(self.vsurf, self.font_small,
+                             f"Tir décisif   •   {self.deciding_distance} px", 211)
 
     async def show_victory(self, winner):
         self.sound.play("victory")
@@ -895,6 +1043,8 @@ class Game:
         rematch = pygame.Rect(160 + content_x, 252, 145, 44)
         menu = pygame.Rect(335 + content_x, 252, 145, 44)
         elapsed = 0.0
+        veil = pygame.Surface((VIRTUAL_W, VIRTUAL_H), pygame.SRCALPHA)
+        veil.fill((5, 8, 28, 205))
         confetti = [
             (
                 self.rng.randrange(VIRTUAL_W),
@@ -954,36 +1104,16 @@ class Game:
             elapsed += dt
             self.scene_time += dt
             self.draw_scene()
-            veil = pygame.Surface((VIRTUAL_W, VIRTUAL_H), pygame.SRCALPHA)
-            veil.fill((5, 8, 28, 205))
             self.vsurf.blit(veil, (0, 0))
 
             for x, y, color, speed in confetti:
                 cy = int((y + elapsed * speed) % VIRTUAL_H)
                 pygame.draw.rect(self.vsurf, color, (x, cy, 3, 5))
 
-            title = (
-                f"{self.players[winner].name} gagne !"
-                if not self.is_solo_target_mode()
-                else f"{self.win_score} cibles touchées !"
-            )
-            title_image = self.font_big.render(title, True, (255, 210, 83))
-            self.vsurf.blit(
-                title_image,
-                title_image.get_rect(center=(VIRTUAL_W // 2, 150)),
-            )
-            subtitle = self.font.render(
-                f"Score final : {self.players[0].score} - {self.players[1].score}",
-                True,
-                (239, 238, 225),
-            )
-            self.vsurf.blit(
-                subtitle,
-                subtitle.get_rect(center=(VIRTUAL_W // 2, 197)),
-            )
+            self._draw_results(winner)
             self._draw_victory_button(
                 rematch,
-                "REVANCHE",
+                "REJOUER" if self.is_solo_target_mode() else "REVANCHE",
                 selected == 0,
             )
             self._draw_victory_button(
@@ -996,6 +1126,7 @@ class Game:
             await asyncio.sleep(0)
 
     def _switch_turn(self):
+        self.turn_shots += 1
         if self.is_solo_target_mode():
             self.current_player = 0
             self.other_player = 1
@@ -1004,6 +1135,11 @@ class Game:
                 self.other_player,
                 self.current_player,
             )
+            if self.turn_shots % 2 == 0:
+                previous = self.wind
+                self.wind = next_wind(previous, self.city.atmosphere["wind"], self.rng)
+                self.city.shift_wind(self.scene_time, previous, self.wind)
+                self.status_message = f"Vent modifié   {previous:+d}  >  {self.wind:+d}"
 
     async def run_match(self):
         self.reset_match()
@@ -1014,12 +1150,6 @@ class Game:
                     return "quit"
                 if action == "menu":
                     return "menu"
-                if (
-                    event.type == pygame.KEYDOWN
-                    and event.key == pygame.K_r
-                    and not self.banana_active
-                ):
-                    self.new_city()
 
             if self.city_intro_pending:
                 intro_action = await self.show_city_intro()
@@ -1079,9 +1209,18 @@ class Game:
             if result in ("quit", "menu"):
                 return result
 
-            shot_resolved = result in ("miss", "block", "collapse")
+            missed = result in ("miss", "block", "collapse")
+            if missed:
+                # Seulement des positions déjà parcourues. Jamais de prédiction.
+                shooter = self.players[self.current_player]
+                start_y = shooter.pos.y - self.spr.gorilla_idle.get_height() - 10
+                if self.shot_path and self.shot_path[0].y == start_y:
+                    shooter.previous_path = tuple(
+                        (int(p.x), int(p.y)) for p in self.shot_path[::5]
+                        if 0 <= p.x < VIRTUAL_W and 46 < p.y < VIRTUAL_H
+                    )
             if result == "miss":
-                self.status_message = "La banane disparaît dans la nuit..."
+                self.status_message = "Hors de la ville !"
             elif result == "block":
                 self.status_message = "L'immeuble a pris cher !"
             elif result == "collapse":
@@ -1103,9 +1242,17 @@ class Game:
                         f"Point pour {self.players[winner].name} !"
                     )
 
-                has_won = self.players[winner].score >= self.win_score and (
-                    not self.is_solo_target_mode() or winner == 0
-                )
+                if self.game_mode == "daily" and hit_index == 0:
+                    # Même carte, même compteur, même réserve de bananes.
+                    action = await self.show_reaction_pause()
+                    if action:
+                        return action
+                    self.new_city()
+                    continue
+                has_won = self.match_over(winner)
+                decisive = self.players[winner].score == 3 if self.game_mode == "tour" else has_won
+                if decisive and winner == self.current_player:
+                    self.deciding_distance = self.players[winner].stats.last_hit
                 if has_won:
                     replay_action = await self.play_winning_replay()
                     if replay_action:
@@ -1116,28 +1263,39 @@ class Game:
                     return celebration_action
 
                 if has_won:
+                    if self.game_mode == "tour":
+                        winner = int(self.players[1].score > self.players[0].score)
                     victory_action = await self.show_victory(winner)
                     if victory_action != "rematch":
                         return victory_action
                     self.reset_match()
                     continue
 
-                shot_resolved = True
-
-            if shot_resolved:
-                if result in ("miss", "block", "collapse"):
-                    reaction_action = await self.show_reaction_pause(1.35)
-                    if reaction_action:
-                        return reaction_action
+                if self.game_mode == "tour":
+                    self.stage += 1
+                if not self.is_solo_target_mode():
+                    self.current_player, self.other_player = self.other_player, self.current_player
+                self.new_city()
+            if missed:
+                reaction_action = await self.show_reaction_pause(1.35)
+                if reaction_action:
+                    return reaction_action
                 self._switch_turn()
-                if result in ("hit_p0", "hit_p1"):
-                    self.new_city()
 
             self.draw_scene()
             self.blit_scaled()
             pygame.display.flip()
             await asyncio.sleep(0)
         return "quit"
+
+    def match_over(self, winner):
+        if self.game_mode == "tour":
+            return self.stage == len(TOUR) - 1
+        if self.game_mode == "daily":
+            return winner == 0
+        return self.players[winner].score >= self.win_score and (
+            not self.is_solo_target_mode() or winner == 0
+        )
 
     async def run(self):
         if not await show_intro(self):
